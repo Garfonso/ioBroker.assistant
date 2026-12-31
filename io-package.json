@@ -141,7 +141,7 @@
     "type": "logic",
     "compact": true,
     "tier": 3,
-    "nogit": true,
+    "nogit": false,
     "licenseInformation": {
       "license": "MIT",
       "type": "free"
