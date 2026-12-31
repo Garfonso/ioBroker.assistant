@@ -4,6 +4,7 @@ exports.normalizePhrase = normalizePhrase;
 exports.splitPhrases = splitPhrases;
 exports.parseRoutineRows = parseRoutineRows;
 exports.matchRoutine = matchRoutine;
+exports.fillStates = fillStates;
 /**
  * Fold a phrase to what matching compares: lower case, umlauts spelled out, punctuation gone, single
  * spaces. "Gute Nacht!" and "gute nacht" are the same thing, and so are "Büro" and "Buero" — people type
@@ -113,6 +114,23 @@ function matchRoutine(text, routines) {
         }
     }
     return best;
+}
+/** A state in a text: `{0_userdata.0.text}`. At least three parts, so other text in braces stays as it is. */
+const STATE_PLACEHOLDER = /\{\s*([^\s{}.]+(?:\.[^\s{}.]+){2,})\s*\}/g;
+/**
+ * Put the values of states into a text: "The battery is at {0_userdata.0.battery}." The text of a routine is fixed
+ * otherwise, and a question like "where should I air?" needs what a script or an adapter knows right now.
+ *
+ * @param text the reply or the announcement as written in the settings
+ * @param read the value of a state as it should be said; asked once per state
+ */
+async function fillStates(text, read) {
+    const ids = [...new Set([...text.matchAll(STATE_PLACEHOLDER)].map(m => m[1]))];
+    if (!ids.length) {
+        return text;
+    }
+    const values = new Map(await Promise.all(ids.map(async (id) => [id, await read(id)])));
+    return text.replace(STATE_PLACEHOLDER, (_all, id) => values.get(id) ?? '');
 }
 /** Whole-word containment: "licht" must not match "lichtschalter" and turn a question into a macro. */
 function contains(haystack, phrase) {

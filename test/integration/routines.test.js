@@ -2,7 +2,13 @@
 // Integration test: routines — a phrase that runs a list of actions.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizePhrase, splitPhrases, parseRoutineRows, matchRoutine } = require('../../build/lib/routines.js');
+const {
+    normalizePhrase,
+    splitPhrases,
+    parseRoutineRows,
+    matchRoutine,
+    fillStates,
+} = require('../../build/lib/routines.js');
 
 test('normalizePhrase folds case, umlauts and punctuation', () => {
     assert.equal(normalizePhrase('Gute Nacht!'), 'gute nacht');
@@ -24,7 +30,12 @@ test('parseRoutineRows parses the action JSON and skips what cannot work', () =>
     const warnings = [];
     const list = parseRoutineRows(
         [
-            { name: 'Night', phrases: 'Gute Nacht', actions: '[{"setState":{"id":"x.light","value":false}}]', reply: 'Gute Nacht!' },
+            {
+                name: 'Night',
+                phrases: 'Gute Nacht',
+                actions: '[{"setState":{"id":"x.light","value":false}}]',
+                reply: 'Gute Nacht!',
+            },
             { name: 'Broken', phrases: 'kaputt', actions: '[{' },
             { name: 'Empty', phrases: 'leer' },
             { name: 'NoPhrase', actions: '[{"say":"hi"}]' },
@@ -114,4 +125,19 @@ test('umlauts match whether spoken or typed', () => {
     const routines = parseRoutineRows([{ name: 'Office', phrases: 'Büro aus', actions: '[{"say":"x"}]' }]);
     assert.equal(matchRoutine('buero aus', routines)?.name, 'Office');
     assert.equal(matchRoutine('Büro aus', routines)?.name, 'Office');
+});
+
+test('states in braces are replaced by their values, other text in braces stays', async () => {
+    const asked = [];
+    const read = async id => {
+        asked.push(id);
+        return { 'a.0.text': 'Büro und Küche', 'a.0.level': '80 %' }[id] ?? 'unbekannt';
+    };
+    assert.equal(await fillStates('Lüften: {a.0.text}.', read), 'Lüften: Büro und Küche.');
+    assert.equal(await fillStates('{ a.0.level } und {a.0.level}', read), '80 % und 80 %');
+    assert.deepEqual(asked, ['a.0.text', 'a.0.level']);
+    assert.equal(await fillStates('{a.0.missing}', read), 'unbekannt');
+    assert.equal(await fillStates('Text {so} und {z. B. das} {}', read), 'Text {so} und {z. B. das} {}');
+    // a value is text, no template and no replacement pattern
+    assert.equal(await fillStates('{a.0.x}', async () => '$& {a.0.text}'), '$& {a.0.text}');
 });

@@ -9312,7 +9312,7 @@ class Assistant extends adapter_core_1.Adapter {
                         answers.push(answer);
                     }
                 }
-                const problem = await this.runTriggerAction({ id: `routine:${routine.name}`, when: [] }, action, origin);
+                const problem = await this.runTriggerAction({ id: `routine:${routine.name}`, when: [] }, action.say ? { ...action, say: await this.fillRoutineText(action.say) } : action, origin);
                 failed ||= !!problem;
                 spoken ||= !!action.say;
                 run.beep ||= !!action.setState;
@@ -9339,13 +9339,34 @@ class Assistant extends adapter_core_1.Adapter {
         if (routine.reply) {
             // a question a command asked back is not heard, so the next utterance is no answer to it
             this.smartT2c?.forget(source);
-            return routine.reply;
+            return this.fillRoutineText(routine.reply);
         }
         if (answers.length) {
             return answers.join(' ');
         }
         const tone = !!(this.config.confirmWithTone && this.config.voiceEnabled);
         return tone && run.beep && !failed && !spoken ? '[[DONE]]' : '';
+    }
+    /** The text of a routine with the values of its states (`{0_userdata.0.text}`), in words and with their unit. */
+    fillRoutineText(text) {
+        const lang = this.answerLanguage();
+        return (0, routines_1.fillStates)(text, async (id) => {
+            try {
+                const [state, obj] = await Promise.all([this.getForeignStateAsync(id), this.getForeignObjectAsync(id)]);
+                if (!state) {
+                    this.log.warn(`Routine text: the state ${id} has no value`);
+                }
+                const value = state?.val;
+                const common = obj?.common;
+                const states = common?.states;
+                const label = states && typeof states === 'object' && !Array.isArray(states) ? states[String(value)] : undefined;
+                return typeof label === 'string' && label ? label : this.describeValue(value, lang, common?.unit);
+            }
+            catch (e) {
+                this.log.warn(`Routine text: cannot read ${id}: ${e.message}`);
+                return this.describeValue(undefined, lang);
+            }
+        });
     }
     /**
      * Run a command of a routine as if it had been said, through every tier but the routines. Returns its answer, ''

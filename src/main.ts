@@ -79,7 +79,7 @@ import { PendingQuestions, ANY_SOURCE, ASK_TIMEOUT_MS, endsWithQuestion } from '
 import { isLateReply, readTranscribeRequest } from './lib/messages';
 import { PresenceTracker, buildPresencePrompt, parsePresenceRows, type PresenceInfo } from './lib/presence';
 import { describeTargets, findTarget, isBroadcast, parseTargetRows, type TargetGroup } from './lib/targets';
-import { matchRoutine, parseRoutineRows, type Routine } from './lib/routines';
+import { fillStates, matchRoutine, parseRoutineRows, type Routine } from './lib/routines';
 import { isShowRequest, parsePlaces, parseShowCommand, showLanguage, showReply, type ShowCommand } from './lib/home3d';
 import {
     StandardRegistry,
@@ -10583,7 +10583,7 @@ class Assistant extends Adapter {
                 }
                 const problem = await this.runTriggerAction(
                     { id: `routine:${routine.name}`, when: [] },
-                    action,
+                    action.say ? { ...action, say: await this.fillRoutineText(action.say) } : action,
                     origin,
                 );
                 failed ||= !!problem;
@@ -10611,13 +10611,35 @@ class Assistant extends Adapter {
         if (routine.reply) {
             // a question a command asked back is not heard, so the next utterance is no answer to it
             this.smartT2c?.forget(source);
-            return routine.reply;
+            return this.fillRoutineText(routine.reply);
         }
         if (answers.length) {
             return answers.join(' ');
         }
         const tone = !!(this.config.confirmWithTone && this.config.voiceEnabled);
         return tone && run.beep && !failed && !spoken ? '[[DONE]]' : '';
+    }
+
+    /** The text of a routine with the values of its states (`{0_userdata.0.text}`), in words and with their unit. */
+    private fillRoutineText(text: string): Promise<string> {
+        const lang = this.answerLanguage();
+        return fillStates(text, async id => {
+            try {
+                const [state, obj] = await Promise.all([this.getForeignStateAsync(id), this.getForeignObjectAsync(id)]);
+                if (!state) {
+                    this.log.warn(`Routine text: the state ${id} has no value`);
+                }
+                const value = state?.val;
+                const common = obj?.common as ioBroker.StateCommon | undefined;
+                const states = common?.states;
+                const label =
+                    states && typeof states === 'object' && !Array.isArray(states) ? states[String(value)] : undefined;
+                return typeof label === 'string' && label ? label : this.describeValue(value, lang, common?.unit);
+            } catch (e) {
+                this.log.warn(`Routine text: cannot read ${id}: ${(e as Error).message}`);
+                return this.describeValue(undefined, lang);
+            }
+        });
     }
 
     /**
