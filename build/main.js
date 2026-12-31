@@ -6671,7 +6671,8 @@ class Assistant extends adapter_core_1.Adapter {
             catch {
                 /* no unit */
             }
-            return `${dev}${where}: ${this.describeValue(value, lang, unit)}.`;
+            const text = (0, nlu_1.openClosedText)(device, intent.stateId, value, lang) || this.describeValue(value, lang, unit);
+            return `${dev}${where}: ${text}.`;
         }
         if (this.config.deviceAcl?.[key]?.write === false) {
             return pick(`${dev}${where} только для чтения.`, `${dev}${where} ist schreibgeschützt.`, `${dev}${where} is read-only.`);
