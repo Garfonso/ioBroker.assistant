@@ -19,6 +19,9 @@ const {
     showTarget,
     nameFits,
     pickNamed,
+    parseListCommand,
+    pickList,
+    openItems,
     quickReply,
 } = require('../../build/lib/quick');
 
@@ -295,4 +298,94 @@ test('quickReply speaks the language of the question', () => {
     assert.equal(quickReply('ru', 'pictureSent', { what: 'Вход' }), 'Отправила тебе снимок: Вход.');
     // a male voice speaks of itself as a man
     assert.equal(quickReply('ru', 'pictureSent', { what: 'Вход', gender: 'male' }), 'Отправил тебе снимок: Вход.');
+});
+
+test('parseListCommand: add, read, tick off and remove in de/en/ru', () => {
+    const short = text => {
+        const c = parseListCommand(text);
+        return c && [c.action, c.items.join('|'), c.list, c.language].join(' / ');
+    };
+    const cases = {
+        'Setze Margarine auf die Einkaufsliste': 'add / Margarine / Einkaufsliste / de',
+        'Setze bitte noch Milch, Brot und 1,5 l Saft auf die Einkaufsliste.':
+            'add / Milch|Brot|1,5 l Saft / Einkaufsliste / de',
+        'Kannst du Milch auf die Einkaufsliste setzen?': 'add / Milch / Einkaufsliste / de',
+        'Schreib auf den Einkaufszettel eine Packung Reis': 'add / eine Packung Reis / Einkaufszettel / de',
+        'Füge der Einkaufsliste Butter hinzu': 'add / Butter / Einkaufsliste / de',
+        'Füge Butter zur Einkaufsliste hinzu': 'add / Butter / Einkaufsliste / de',
+        'Nimm Eier auf die Liste': 'add / Eier /  / de',
+        'Pack Schrauben auf die Liste Baumarkt': 'add / Schrauben / Baumarkt / de',
+        'Schreibe Müll rausbringen auf die To-do-Liste': 'add / Müll rausbringen / To-do-Liste / de',
+        'Was steht auf der Einkaufsliste?': 'read /  / Einkaufsliste / de',
+        'Was haben wir denn noch alles auf der Liste?': 'read /  /  / de',
+        'Lies mir die Einkaufsliste vor': 'read /  / Einkaufsliste / de',
+        'Streich die Milch von der Einkaufsliste': 'complete / Milch / Einkaufsliste / de',
+        'Hake Milch auf der Einkaufsliste ab': 'complete / Milch / Einkaufsliste / de',
+        'Nimm Milch von der Einkaufsliste runter': 'remove / Milch / Einkaufsliste / de',
+        'Put milk and eggs on the shopping list': 'add / milk|eggs / shopping list / en',
+        'Add oat milk to my list please': 'add / oat milk /  / en',
+        "What's on the shopping list?": 'read /  / shopping list / en',
+        'Check milk off the list': 'complete / milk /  / en',
+        'Take the milk off the shopping list': 'remove / milk / shopping list / en',
+        'Добавь молоко и хлеб в список покупок': 'add / молоко|хлеб / список покупок / ru',
+        'Что у нас в списке покупок?': 'read /  / список покупок / ru',
+        'Удали молоко из списка': 'remove / молоко /  / ru',
+    };
+    for (const [text, expected] of Object.entries(cases)) {
+        assert.equal(short(text), expected, text);
+    }
+});
+
+test('parseListCommand leaves other sentences to the next step', () => {
+    for (const text of [
+        'Setze Milch auf die Einkaufsliste und mach das Licht aus',
+        'Mach das Licht aus und setze Milch auf die Einkaufsliste',
+        'Schreib mir eine Einkaufsliste für Lasagne',
+        'Füge eine Einkaufsliste hinzu',
+        'Lösche die Einkaufsliste',
+        'Steht Milch auf der Einkaufsliste?',
+        'Setze Queen auf die Playliste',
+        'Setze Queen auf die Playlist',
+        'Zeige mir eine Liste der offenen Fenster',
+        'Was ist eine Liste?',
+        "Check what's on the shopping list",
+        'Setze die Heizung auf 21 Grad',
+        'Liste',
+    ]) {
+        assert.equal(parseListCommand(text), null, text);
+    }
+});
+
+test('pickList: by name, the shopping list under another name, the first instance', () => {
+    const a = { id: 'todo.shoppinglist', name: 'Shopping List', instance: 'lovelace.0', raw: { default: true } };
+    const b = { id: 'todo.baumarkt', name: 'Baumarkt', instance: 'lovelace.0', raw: {} };
+    const c = { ...a, instance: 'lovelace.1' };
+    assert.deepEqual(pickList([b, a, c], 'Einkaufsliste'), [a]);
+    assert.deepEqual(pickList([b, a, c], 'shopping list'), [a]);
+    assert.deepEqual(pickList([b, a, c], ''), [a]);
+    assert.deepEqual(pickList([a, b], 'Baumarktliste'), [b]);
+    assert.deepEqual(pickList([a, b], 'To-do-Liste'), []);
+    // without a mark: the name, else the only one, else ask back
+    const plain = [
+        { id: '1', name: 'Aufgaben' },
+        { id: '2', name: 'Wocheneinkauf' },
+    ];
+    assert.deepEqual(pickList(plain, ''), [plain[1]]);
+    assert.deepEqual(pickList([plain[0]], ''), [plain[0]]);
+    assert.equal(pickList([plain[0], b], '').length, 2);
+});
+
+test('openItems and the list replies', () => {
+    const names = openItems({
+        items: [
+            { id: '1', text: 'Milch' },
+            { id: '2', text: 'Brot', done: true },
+            { id: '3', text: 'Butter', done: false },
+        ],
+    });
+    assert.deepEqual(names, ['Milch', 'Butter']);
+    assert.deepEqual(openItems({ error: 'x' }), []);
+    assert.equal(quickReply('de', 'listItems', { names }), 'Auf der Liste stehen: Milch und Butter.');
+    assert.equal(quickReply('de', 'listAdded', { names: ['Milch'] }), 'Ich habe Milch auf die Liste gesetzt.');
+    assert.equal(quickReply('en', 'whichItem', { names }), 'Which one do you mean: Milch or Butter?');
 });
