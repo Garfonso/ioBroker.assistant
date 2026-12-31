@@ -160,6 +160,25 @@ export function matchRoutine(text: string, routines: Routine[]): Routine | null 
     return best;
 }
 
+/** A state in a text: `{0_userdata.0.text}`. At least three parts, so other text in braces stays as it is. */
+const STATE_PLACEHOLDER = /\{\s*([^\s{}.]+(?:\.[^\s{}.]+){2,})\s*\}/g;
+
+/**
+ * Put the values of states into a text: "The battery is at {0_userdata.0.battery}." The text of a routine is fixed
+ * otherwise, and a question like "where should I air?" needs what a script or an adapter knows right now.
+ *
+ * @param text the reply or the announcement as written in the settings
+ * @param read the value of a state as it should be said; asked once per state
+ */
+export async function fillStates(text: string, read: (id: string) => Promise<string>): Promise<string> {
+    const ids = [...new Set([...text.matchAll(STATE_PLACEHOLDER)].map(m => m[1]))];
+    if (!ids.length) {
+        return text;
+    }
+    const values = new Map(await Promise.all(ids.map(async id => [id, await read(id)] as const)));
+    return text.replace(STATE_PLACEHOLDER, (_all, id: string) => values.get(id) ?? '');
+}
+
 /** Whole-word containment: "licht" must not match "lichtschalter" and turn a question into a macro. */
 function contains(haystack: string, phrase: string): boolean {
     let from = 0;

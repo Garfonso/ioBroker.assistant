@@ -397,6 +397,10 @@ Like a routine of Alexa: a phrase, a list of actions, one reply. On the Commands
 - **Reply**: what the assistant says at the end. Empty: the answers of the commands, otherwise nothing. With "Confirm
   switch commands with a beep" a tone replaces the silence when everything worked.
 
+The reply and "Say something" can contain states: `The battery is at {0_userdata.0.battery}.` is answered with the
+current value and its unit. So a routine can also answer a question that a script or an adapter has the answer to
+(`where should I air` → `{0_userdata.0.airing.text}`), without a model.
+
 The button **JSON** shows the same actions as text:
 `[{"setState":{"id":"hm-rpc.0.ABC.1.STATE","value":false}},{"command":"close the blinds"},{"say":"Sleep well","room":"Bath"}]`.
 

@@ -238,6 +238,7 @@ train it twice.
     ### **WORK IN PROGRESS**
 -->
 ### **WORK IN PROGRESS**
+* (@Garfonso) The reply of a routine can contain the values of states: `{0_userdata.0.text}`
 * (@Garfonso) A question about a door or window contact is answered with "open" or "closed" instead of "on" or "off"
 
 ### 1.24.0 (2026-12-27)

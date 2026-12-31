@@ -410,6 +410,10 @@ Wie eine Routine bei Alexa: eine Phrase, eine Liste von Aktionen, eine Antwort. 
 - **Antwort**: was der Assistent am Ende sagt. Leer: die Antworten der Befehle, sonst nichts. Mit „Schaltbefehle mit
   einem Ton bestätigen“ ertönt statt des Schweigens ein Ton, wenn alles geklappt hat.
 
+Die Antwort und „Etwas ansagen“ dürfen States enthalten: `Der Akku ist bei {0_userdata.0.akku}.` wird mit dem
+aktuellen Wert und seiner Einheit beantwortet. So beantwortet eine Routine auch eine Frage, deren Antwort ein Skript
+oder ein Adapter kennt (`wo soll ich lüften` → `{0_userdata.0.lueften.text}`), ohne Modell.
+
 Der Knopf **JSON** zeigt dieselben Aktionen als Text:
 `[{"setState":{"id":"hm-rpc.0.ABC.1.STATE","value":false}},{"command":"Rollos zu"},{"say":"Schlaf gut","room":"Bad"}]`.
 
