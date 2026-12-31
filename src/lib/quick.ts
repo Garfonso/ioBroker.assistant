@@ -1,7 +1,7 @@
 /**
  * Quick commands for the families of the shared catalog (`HELP.md`), understood without a model: "Ruf Anna an"
  * (`phone.call`), "Zeige die Haustür auf dem Küchendisplay" (`screen.show`), "Schick mir ein Bild der Haustür"
- * (`camera.snapshot` → `message.send`). The parsers only split the sentence; which names exist (screens, cameras,
+ * (`camera.snapshot` → `message.send`), "Setze Milch auf die Einkaufsliste" (`list.addItem`). The parsers only split the sentence; which names exist (screens, cameras,
  * recipients) is asked from the instances by the caller, and a sentence whose names fit nothing goes on to the
  * other tiers.
  */
@@ -369,6 +369,281 @@ export function parsePictureCommand(text: string): PictureCommand | null {
     return camera ? { recipient, camera, cameraWord: target.kind === 'camera', language } : null;
 }
 
+// ── list.addItem, getItems, completeItem, removeItem ────────────────────────
+
+export interface ListCommand {
+    action: 'add' | 'read' | 'complete' | 'remove';
+    /** The items as said, empty for `read` */
+    items: string[];
+    /** The list as said ("Einkaufsliste", "Baumarkt"); '' = just "the list" */
+    list: string;
+    language: QuickLanguage;
+}
+
+const LIST_VERBS: Record<string, [ListCommand['action'], QuickLanguage]> = {
+    setz: ['add', 'de'],
+    setze: ['add', 'de'],
+    schreib: ['add', 'de'],
+    schreibe: ['add', 'de'],
+    pack: ['add', 'de'],
+    packe: ['add', 'de'],
+    füg: ['add', 'de'],
+    füge: ['add', 'de'],
+    tu: ['add', 'de'],
+    tue: ['add', 'de'],
+    notier: ['add', 'de'],
+    notiere: ['add', 'de'],
+    hak: ['complete', 'de'],
+    hake: ['complete', 'de'],
+    streich: ['complete', 'de'],
+    streiche: ['complete', 'de'],
+    lösch: ['remove', 'de'],
+    lösche: ['remove', 'de'],
+    entfern: ['remove', 'de'],
+    entferne: ['remove', 'de'],
+    nimm: ['remove', 'de'],
+    was: ['read', 'de'],
+    lies: ['read', 'de'],
+    lese: ['read', 'de'],
+    zeig: ['read', 'de'],
+    zeige: ['read', 'de'],
+    put: ['add', 'en'],
+    add: ['add', 'en'],
+    write: ['add', 'en'],
+    check: ['complete', 'en'],
+    tick: ['complete', 'en'],
+    cross: ['complete', 'en'],
+    remove: ['remove', 'en'],
+    delete: ['remove', 'en'],
+    take: ['remove', 'en'],
+    what: ['read', 'en'],
+    "what's": ['read', 'en'],
+    whats: ['read', 'en'],
+    read: ['read', 'en'],
+    show: ['read', 'en'],
+    добавь: ['add', 'ru'],
+    запиши: ['add', 'ru'],
+    внеси: ['add', 'ru'],
+    вычеркни: ['complete', 'ru'],
+    отметь: ['complete', 'ru'],
+    удали: ['remove', 'ru'],
+    убери: ['remove', 'ru'],
+    что: ['read', 'ru'],
+    прочитай: ['read', 'ru'],
+    покажи: ['read', 'ru'],
+};
+/** The verb at the end: "Milch auf die Einkaufsliste setzen". */
+const LIST_INFINITIVES: Record<string, ListCommand['action']> = {
+    setzen: 'add',
+    schreiben: 'add',
+    packen: 'add',
+    hinzufügen: 'add',
+    streichen: 'complete',
+    abhaken: 'complete',
+    löschen: 'remove',
+    entfernen: 'remove',
+};
+/** Belongs to the verb ("füge … hinzu", "hake … ab", "cross … off"), at the end or before the list. */
+const LIST_PARTICLES = new Set(['hinzu', 'dazu', 'drauf', 'ab', 'runter', 'weg', 'raus', 'off']);
+/** What may stand in a question for the whole list besides the list: "Was steht denn alles auf der Einkaufsliste?" */
+const LIST_READ_WORDS = new Set(
+    (
+        'steht stehen ist sind haben wir alles denn noch gerade aktuell heute jetzt so mir uns bitte mal vor ' +
+        'auf der die dem den meiner unserer meine unsere is are do we have all still me us out aloud please on the my our ' +
+        'у нас есть сейчас мне нам в из на мой моём наш нашем весь'
+    ).split(' '),
+);
+const LIST_PREPOSITIONS = new Set(['auf', 'zu', 'zur', 'zum', 'von', 'vom', 'aus', 'on', 'onto', 'to', 'from', 'off']);
+const LIST_PREPOSITIONS_RU = new Set(['в', 'из', 'на', 'со', 'с']);
+const LIST_DETERMINERS = new Set(
+    'der die das den dem meine meiner meinen meinem unsere unserer unseren unserem the my our мой моего наш нашего'.split(
+        ' ',
+    ),
+);
+/** Not part of an item: "setze bitte noch die Milch auf …". */
+const ITEM_FILLERS = new Set(
+    'bitte mal doch noch auch mir uns der die das den please also some the ещё еще'.split(' '),
+);
+const LIST_WORD = /^(?:[\p{L}\p{N}-]*(?:liste|zettel)|lists?|спис(?:ок|ка|ке|ку))$/u;
+const OTHER_LISTS = /^(?:play|wiedergabe|musik|titel|warte|kontakt|sender)-?liste$/u;
+const SHOPPING_LIST = /einkauf|shopping|grocer|покуп/iu;
+
+/** The texts of a `list.getItems` answer that are not done. */
+export function openItems(answer: unknown): string[] {
+    const items = (answer as { items?: unknown } | null)?.items;
+    return (Array.isArray(items) ? items : [])
+        .filter((i: { text?: unknown; done?: unknown } | null) => i && typeof i.text === 'string' && i.done !== true)
+        .map((i: { text: string }) => i.text.trim())
+        .filter(Boolean);
+}
+
+/** "Milch, Brot und 1,5 l Saft" → three items. */
+function splitItems(tokens: Word[]): string[] {
+    const items: string[] = [];
+    let current: Word[] = [];
+    const flush = (): void => {
+        let a = 0;
+        while (a < current.length && ITEM_FILLERS.has(current[a].low)) {
+            a++;
+        }
+        const item = join(current.slice(a))
+            .replace(/^["'„“”«:]+|["'“”».!?;:,]+$/gu, '')
+            .trim();
+        if (item) {
+            items.push(item);
+        }
+        current = [];
+    };
+    for (const token of tokens) {
+        if (['und', 'and', 'и'].includes(token.low)) {
+            flush();
+            continue;
+        }
+        current.push(token);
+        if (token.raw.endsWith(',')) {
+            flush();
+        }
+    }
+    flush();
+    return items;
+}
+
+/**
+ * "Setze Milch und Brot auf die Einkaufsliste", "Was steht auf der Einkaufsliste?", "Streich Milch von der Liste", "Put
+ * milk on the shopping list", "Добавь молоко в список покупок". Null without a list and a matching verb, and when the
+ * sentence goes on after the list ("… und mach das Licht aus").
+ */
+export function parseListCommand(text: string): ListCommand | null {
+    // split at the spaces only: "1,5 l" and "3,5%" stay as said
+    const w = trimPolite(
+        text
+            .trim()
+            .split(/\s+/)
+            .map(raw => ({
+                raw,
+                low: raw
+                    .toLowerCase()
+                    .replace(/’/g, "'")
+                    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''),
+            }))
+            .filter(x => x.low),
+    );
+    const at = w.findIndex(x => LIST_WORD.test(x.low) && !OTHER_LISTS.test(x.low));
+    if (at < 1) {
+        return null;
+    }
+    const verb = LIST_VERBS[w[0].low];
+    const infinitive = verb ? undefined : LIST_INFINITIVES[w[w.length - 1].low];
+    if (!verb && !infinitive) {
+        return null;
+    }
+    const [said, language] = verb || [infinitive!, 'de' as const];
+    let action = said;
+    const listWord = w[at].low;
+
+    // the words of the list: back to its preposition or article ("on the shopping list"), one word in German
+    let start = at;
+    if (language === 'en') {
+        while (start > 1 && !LIST_PREPOSITIONS.has(w[start - 1].low) && !LIST_DETERMINERS.has(w[start - 1].low)) {
+            start--;
+        }
+    }
+    let name = language === 'ru' || listWord === 'liste' ? '' : join(w.slice(start, at + 1));
+    let end = at + 1;
+    if (language === 'ru' && /^покуп/u.test(w[end]?.low || '')) {
+        name = 'список покупок';
+        end++;
+    }
+    const determiner = w[start - 1].low;
+    while (start > 1 && LIST_DETERMINERS.has(w[start - 1].low)) {
+        start--;
+    }
+    const prepositions = language === 'ru' ? LIST_PREPOSITIONS_RU : LIST_PREPOSITIONS;
+    const hasPreposition = start > 0 && prepositions.has(w[start - 1].low);
+    const preposition = hasPreposition ? w[start - 1].low : '';
+    if (hasPreposition) {
+        start--;
+    }
+    name = name.replace(/[^\p{L}\p{N}]+$/u, '');
+    if (/^(?:the )?list$/i.test(name)) {
+        name = '';
+    }
+
+    const from = verb ? 1 : 0;
+    let before = w.slice(from, start);
+    let after = w.slice(end, infinitive ? -1 : undefined);
+    if (action === 'read') {
+        const rest = [...before, ...after];
+        // "Zeige …" and "Lies …" name the list itself, "Was …" needs "auf"
+        const question = ['was', 'what', "what's", 'whats', 'что'].includes(w[0].low);
+        return rest.every(x => LIST_READ_WORDS.has(x.low)) && (!question || hasPreposition)
+            ? { action, items: [], list: name, language }
+            : null;
+    }
+    // "füge der Einkaufsliste Milch hinzu" has no preposition
+    const dative = /^(?:füge?|hinzufügen)$/.test(verb ? w[0].low : w[w.length - 1].low);
+    if (!hasPreposition && !(dative && /^(?:der|dem|meine[rm]|unsere[rm])$/.test(determiner))) {
+        return null;
+    }
+    if (/^nimm$/.test(w[0].low) && preposition === 'auf') {
+        action = 'add';
+    }
+    // "check what is on the list" ticks nothing off, and nothing is added "from" a list
+    if (
+        (/^(?:check|tick|cross)$/.test(w[0].low) && !w.some(x => x.low === 'off')) ||
+        (action === 'add' && ['von', 'vom', 'aus', 'from', 'off', 'из', 'с', 'со'].includes(preposition))
+    ) {
+        return null;
+    }
+    while (after.length && LIST_PARTICLES.has(after[after.length - 1].low)) {
+        after = after.slice(0, -1);
+    }
+    while (before.length && LIST_PARTICLES.has(before[before.length - 1].low)) {
+        before = before.slice(0, -1);
+    }
+    // "take milk off the list", "check off milk"
+    if (before.length && LIST_PARTICLES.has(before[0].low)) {
+        before = before.slice(1);
+    }
+    let items = splitItems(before);
+    if (!items.length) {
+        items = splitItems(after);
+    } else if (after.length) {
+        // "auf die Liste Baumarkt": the name behind; anything else is a second request
+        if (listWord !== 'liste' || after.length > 3 || after.some(x => ['und', 'and', 'dann'].includes(x.low))) {
+            return null;
+        }
+        name = join(after).replace(/[^\p{L}\p{N}]+$/u, '');
+    }
+    return items.length ? { action, items, list: name, language } : null;
+}
+
+/**
+ * The list a request means. The same name on two instances is the first one. "The list" and the shopping list are also
+ * found under another name: the list its adapter marks as `default`, else one named like a shopping list, else the only
+ * one.
+ *
+ * @param lists the lists of `list.getLists`, in the order of the instances
+ * @param said as said, '' = "the list"
+ * @returns the list, several to ask back, or none when nothing fits
+ */
+export function pickList<T extends { id: string; name: string; raw?: Record<string, unknown> }>(
+    lists: T[],
+    said: string,
+): T[] {
+    const stem = said.replace(/[\s-]*(?:liste|zettel|list)$/iu, '');
+    const hits = pickNamed(lists, said);
+    const named = hits.length || !stem ? hits : pickNamed(lists, stem);
+    if (named.length) {
+        return named.every(l => l.name.toLowerCase() === named[0].name.toLowerCase()) ? [named[0]] : named;
+    }
+    if (said && !SHOPPING_LIST.test(said)) {
+        return [];
+    }
+    const usual = lists.find(l => l.raw?.default === true) || lists.find(l => SHOPPING_LIST.test(l.name));
+    return usual ? [usual] : lists;
+}
+
 // ── Replies ─────────────────────────────────────────────────────────────────
 
 export type QuickReplyKey =
@@ -386,7 +661,17 @@ export type QuickReplyKey =
     | 'unknownCamera'
     | 'whichCamera'
     | 'unknownRecipient'
-    | 'noControl';
+    | 'noControl'
+    | 'listAdded'
+    | 'listHasAlready'
+    | 'listItems'
+    | 'listEmpty'
+    | 'listDone'
+    | 'listNotOn'
+    | 'listFailed'
+    | 'whichItem'
+    | 'unknownList'
+    | 'whichList';
 
 export interface QuickReplyValues {
     name?: string;
@@ -397,8 +682,10 @@ export interface QuickReplyValues {
     gender?: VoiceGender | '';
 }
 
-const list = (lang: QuickLanguage, names: string[] = []): string => {
-    const and = lang === 'de' ? 'oder' : lang === 'ru' ? 'или' : 'or';
+const OR: Record<QuickLanguage, string> = { de: 'oder', en: 'or', ru: 'или' };
+const AND: Record<QuickLanguage, string> = { de: 'und', en: 'and', ru: 'и' };
+
+const list = (lang: QuickLanguage, names: string[] = [], and = OR[lang]): string => {
     return names.length > 1 ? `${names.slice(0, -1).join(', ')} ${and} ${names[names.length - 1]}` : names[0] || '';
 };
 
@@ -415,6 +702,8 @@ export function quickReply(language: string, key: QuickReplyKey, v: QuickReplyVa
               ? ` Есть: ${names}.`
               : ` I know: ${names}.`
         : '';
+    const all = list(lang, v.names, AND[lang]);
+    const several = (v.names?.length || 0) > 1;
     const err = v.error ? `: ${v.error}` : '.';
     const texts: Record<QuickLanguage, Record<QuickReplyKey, string>> = {
         de: {
@@ -433,6 +722,16 @@ export function quickReply(language: string, key: QuickReplyKey, v: QuickReplyVa
             whichCamera: `Welche Kamera meinst du: ${names}?`,
             unknownRecipient: `An ${n} kann ich nichts schicken.${known}`,
             noControl: 'Das Steuern von Geräten ist in den Einstellungen nicht erlaubt.',
+            listAdded: `Ich habe ${all} auf die Liste gesetzt.`,
+            listHasAlready: `${all} ${several ? 'stehen' : 'steht'} schon auf der Liste.`,
+            listItems: `Auf der Liste ${several ? 'stehen' : 'steht'}: ${all}.`,
+            listEmpty: 'Die Liste ist leer.',
+            listDone: `Ich habe ${all} von der Liste gestrichen.`,
+            listNotOn: `${all} ${several ? 'stehen' : 'steht'} nicht auf der Liste.`,
+            listFailed: `Das ging mit der Liste nicht${err}`,
+            whichItem: `Was meinst du: ${names}?`,
+            unknownList: `Die Liste ${n} kenne ich nicht.${known}`,
+            whichList: `Welche Liste meinst du: ${names}?`,
         },
         en: {
             calling: `Calling ${n}.`,
@@ -450,6 +749,16 @@ export function quickReply(language: string, key: QuickReplyKey, v: QuickReplyVa
             whichCamera: `Which camera do you mean: ${names}?`,
             unknownRecipient: `I cannot send anything to ${n}.${known}`,
             noControl: 'Controlling devices is not allowed in the settings.',
+            listAdded: `I put ${all} on the list.`,
+            listHasAlready: `${all} ${several ? 'are' : 'is'} already on the list.`,
+            listItems: `On the list: ${all}.`,
+            listEmpty: 'The list is empty.',
+            listDone: `I took ${all} off the list.`,
+            listNotOn: `${all} ${several ? 'are' : 'is'} not on the list.`,
+            listFailed: `That did not work with the list${err}`,
+            whichItem: `Which one do you mean: ${names}?`,
+            unknownList: `I don't know the list ${n}.${known}`,
+            whichList: `Which list do you mean: ${names}?`,
         },
         ru: {
             calling: `Звоню: ${n}.`,
@@ -467,6 +776,16 @@ export function quickReply(language: string, key: QuickReplyKey, v: QuickReplyVa
             whichCamera: `Какую камеру ты имеешь в виду: ${names}?`,
             unknownRecipient: `Не могу ничего отправить: ${n}.${known}`,
             noControl: 'Управление устройствами запрещено в настройках.',
+            listAdded: `Записано в список: ${all}.`,
+            listHasAlready: `Уже есть в списке: ${all}.`,
+            listItems: `В списке: ${all}.`,
+            listEmpty: 'Список пуст.',
+            listDone: `Вычеркнуто из списка: ${all}.`,
+            listNotOn: `В списке нет: ${all}.`,
+            listFailed: `Со списком не получилось${err}`,
+            whichItem: `Что ты имеешь в виду: ${names}?`,
+            unknownList: `Список ${n} мне неизвестен.${known}`,
+            whichList: `Какой список ты имеешь в виду: ${names}?`,
         },
     };
     return texts[lang][key];

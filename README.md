@@ -240,6 +240,7 @@ train it twice.
 ### **WORK IN PROGRESS**
 * (@Garfonso) A rain sensor can be selected in the settings: "Is it raining?" is answered from it, without an LLM
 * (@Garfonso) A question about a door or window contact is answered with "open" or "closed" instead of "on" or "off"
+* (@Garfonso) The shopping list of another adapter: "put milk on the shopping list", "what is on the shopping list?", for every adapter with the shared `list` commands (`HELP.md`)
 
 ### 1.24.0 (2026-12-27)
 * (@GermanBluefox) The passwords and encryption keys of the ESPHome satellites are stored encrypted (needs js-controller 7.0.7)

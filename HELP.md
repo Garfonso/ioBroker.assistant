@@ -985,10 +985,12 @@ Candidates: lupusec, and the adapters of other panels (ajax, risco, paradox, jab
 ### `list.getLists {}`, `list.getItems {list?}`, `list.addItem {list?, text}`, `list.updateItem {list?, id, text?, due?}`, `list.completeItem {list?, id | text}`, `list.removeItem {list?, id | text}`
 
 `getLists` answers `{lists: [{id, name}]}`, `getItems` `{items: [{id, text, done?}]}`. "Put milk on the shopping
-list." `updateItem`: "make it two litres of milk".
+list." `updateItem`: "make it two litres of milk". Without `list` the shopping list is meant; `getLists` marks it with
+`default: true`.
 
 Existing:
 
+- lovelace ✅ (all of these, for the to-do lists of the UI)
 - shoppingroute `getLists` ≈ (`[{value, label}]`), `getShoppingList {listName}` ≈,
   `addShoppingItem {listName, text}` ≈, `deleteShoppingItem {listName, itemId}` ≈
 - icloud `getReminderLists` ≈, `getReminders {listId?}` ≈, `createReminder {listId, title}` ≈,
@@ -1153,5 +1155,5 @@ These do not need a standard: only one adapter can do them.
    `screen.show {kind: 'image'}` or `message.send {file}`.
 
 Done so far (`src/lib/standards.ts`, `src/lib/quick.ts`): steps 1 and 4, and step 2 for `phone.call`, `screen.show`
-(camera, view, text), `camera.snapshot` → `message.send` and music on the players of `media.getPlayers` with
+(camera, view, text), `camera.snapshot` → `message.send`, `list` (add, read, tick off, remove) and music on the players of `media.getPlayers` with
 `media.search` and `media.play`. The message `getStandards` lists what the assistant found. Step 3 is open.

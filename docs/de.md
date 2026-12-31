@@ -390,12 +390,14 @@ der Assistant jede laufende Instanz mit `common.supportedMessages.help` nach ihr
 | „Schick mir ein Bild der Haustür“, „schicke Anna ein Foto von der Einfahrt“ | `camera.snapshot` → `message.send` | cameras, frigate → telegram |
 | „Zeige die Einfahrt auf dem Fernseher“, „zeige die Ansicht Wetter“, „zeige den Text Essen ist fertig auf …“ | `screen.show` | aura, satellite-display |
 | „Spiel Queen im Wohnzimmer“ auf einem Player eines anderen Adapters | `media.getPlayers`, `media.search`, `media.play` | music-assistant |
+| „Setze Milch und Brot auf die Einkaufsliste“, „Was steht auf der Einkaufsliste?“, „Streich Milch von der Liste“ | `list.getLists`, `list.addItem`, `list.getItems`, `list.completeItem`, `list.removeItem` | lovelace |
 
 Genommen werden nur Namen, die die Adapter liefern (Kameras aus `camera.getCameras`, Bildschirme aus
 `screen.getScreens`, Empfänger aus `message.getRecipients`, Player aus `media.getPlayers`); passt kein Name, geht der Satz
 an den nächsten Schritt. „Mir“ ist der Chat, aus dem die Anfrage kam (Telegram), sonst der Standard-Empfänger des
 Messengers. Ohne genannten Bildschirm nimmt er den im Raum des Satelliten; „zeig mir die Haustür“ in einem
-Telegram-Chat schickt das Bild in den Chat. Zeigen und Musik brauchen „Steuern erlauben“. Im Ablauf einer Anfrage steht
+Telegram-Chat schickt das Bild in den Chat. „Die Liste“ ohne Namen ist die Einkaufsliste. Zeigen, Musik und Änderungen an einer Liste
+brauchen „Steuern erlauben“. Im Ablauf einer Anfrage steht
 jede Nachricht an einen anderen Adapter als Schritt „Adapter-Befehl“.
 
 ### Routinen (eine Phrase, die mehreres tut)

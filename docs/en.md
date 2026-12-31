@@ -378,12 +378,13 @@ found (`{refresh: true}` asks again at once). Understood without a model:
 | "Schick mir ein Bild der Haustür", "send Anna a photo of the drive" | `camera.snapshot` → `message.send` | cameras, frigate → telegram |
 | "Zeige die Einfahrt auf dem Fernseher", "zeige die Ansicht Wetter", "zeige den Text Essen ist fertig auf …" | `screen.show` | aura, satellite-display |
 | "Spiel Queen im Wohnzimmer" on a player of another adapter | `media.getPlayers`, `media.search`, `media.play` | music-assistant |
+| "Setze Milch und Brot auf die Einkaufsliste", "what's on the shopping list?", "streich Milch von der Liste" | `list.getLists`, `list.addItem`, `list.getItems`, `list.completeItem`, `list.removeItem` | lovelace |
 
 Only names the adapters list are taken (cameras of `camera.getCameras`, screens of `screen.getScreens`, recipients of
 `message.getRecipients`, players of `media.getPlayers`); a sentence whose names fit nothing goes on to the next step.
 "Mir" is the chat the request came from (Telegram), otherwise the default recipient of the messenger. Without a named
 screen the one in the room of the satellite is used; "zeig mir die Haustür" in a Telegram chat sends the picture into the
-chat. Showing something and playing music need "Allow control". The trace of a request shows every message to another
+chat. "The list" without a name is the shopping list. Showing something, playing music and changing a list need "Allow control". The trace of a request shows every message to another
 adapter as the step "Adapter command".
 
 ### Routines (a phrase that does several things)

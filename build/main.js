@@ -8283,8 +8283,8 @@ class Assistant extends adapter_core_1.Adapter {
     }
     /**
      * Quick commands for the families of the shared catalog, without a model: "Ruf Anna an", "Schick mir ein Bild
-     * der Haustür", "Zeige die Einfahrt auf dem Fernseher". Null when no instance offers the family or the names fit
-     * nothing — the request goes on to the other tiers.
+     * der Haustür", "Zeige die Einfahrt auf dem Fernseher", "Setze Milch auf die Einkaufsliste". Null when no instance
+     * offers the family or the names fit nothing — the request goes on to the other tiers.
      */
     async quickCommand(question) {
         if (!this.standards) {
@@ -8307,6 +8307,13 @@ class Assistant extends adapter_core_1.Adapter {
         const show = (0, quick_1.parseShowOnCommand)(question);
         if (show) {
             const res = await this.quickShow(show);
+            if (res !== null) {
+                return res;
+            }
+        }
+        const onList = (0, quick_1.parseListCommand)(question);
+        if (onList) {
+            const res = await this.quickList(onList);
             if (res !== null) {
                 return res;
             }
@@ -8350,6 +8357,75 @@ class Assistant extends adapter_core_1.Adapter {
             unknown.push(...err.candidates);
         }
         return (0, quick_1.quickReply)(lang, 'unknownCallee', { name: call.to, names: [...new Set(unknown)].slice(0, 8) });
+    }
+    /** "Setze Milch auf die Einkaufsliste", "Was steht auf der Einkaufsliste?": the `list` family. */
+    async quickList(cmd) {
+        const lang = cmd.language;
+        const standard = {
+            add: 'list.addItem',
+            read: 'list.getItems',
+            complete: 'list.completeItem',
+            remove: 'list.removeItem',
+        }[cmd.action];
+        const offers = (await this.standards?.find(standard)) || [];
+        if (!offers.length) {
+            return null;
+        }
+        const lists = (await this.standardItems('list.getLists', 'lists')).filter(l => offers.some(o => o.instance === l.instance));
+        const hits = (0, quick_1.pickList)(lists, cmd.list);
+        this.journal?.note({ tier: 'nlu', detail: standard });
+        if (hits.length !== 1) {
+            return hits.length
+                ? (0, quick_1.quickReply)(lang, 'whichList', { names: hits.map(l => l.name) })
+                : (0, quick_1.quickReply)(lang, 'unknownList', { name: cmd.list, names: [...new Set(lists.map(l => l.name))] });
+        }
+        const offer = offers.find(o => o.instance === hits[0].instance);
+        const target = { list: hits[0].id };
+        if (cmd.action === 'read') {
+            const answer = await this.askStandard(offer, target);
+            const err = (0, standards_1.standardError)(answer);
+            if (err) {
+                return (0, quick_1.quickReply)(lang, 'listFailed', { error: err.error });
+            }
+            const names = (0, quick_1.openItems)(answer);
+            return (0, quick_1.quickReply)(lang, names.length ? 'listItems' : 'listEmpty', { names });
+        }
+        if (!this.config.allowWriteStates) {
+            return (0, quick_1.quickReply)(lang, 'noControl');
+        }
+        const done = [];
+        const already = [];
+        const missing = [];
+        const problems = [];
+        for (const text of cmd.items) {
+            const answer = await this.askStandard(offer, { ...target, text });
+            const err = (0, standards_1.standardError)(answer);
+            if (!err) {
+                const { existed, item } = (answer || {});
+                // the item as it is on the list: "Butter" may have ticked off "Butter, 2 Stück"
+                (existed === true ? already : done).push(typeof item?.text === 'string' ? item.text : text);
+            }
+            else if (err.reason === 'AMBIGUOUS') {
+                problems.push((0, quick_1.quickReply)(lang, 'whichItem', { names: err.candidates }));
+            }
+            else if (err.reason === 'NOT_FOUND' && cmd.action !== 'add') {
+                missing.push(text);
+            }
+            else {
+                problems.push((0, quick_1.quickReply)(lang, 'listFailed', { error: err.error }));
+            }
+        }
+        if (done.length) {
+            this.log.info(`${standard} "${done.join('", "')}" on "${hits[0].name}" (${offer.instance}).`);
+        }
+        return [
+            done.length ? (0, quick_1.quickReply)(lang, cmd.action === 'add' ? 'listAdded' : 'listDone', { names: done }) : '',
+            already.length ? (0, quick_1.quickReply)(lang, 'listHasAlready', { names: already }) : '',
+            missing.length ? (0, quick_1.quickReply)(lang, 'listNotOn', { names: missing }) : '',
+            ...new Set(problems),
+        ]
+            .filter(Boolean)
+            .join(' ');
     }
     /** The current picture of a camera as a data URL (`camera.snapshot` of the instance that listed it). */
     async cameraPicture(camera) {
