@@ -370,6 +370,7 @@ Assistent sucht so:
 den Sender dieses Namens (Zahlen müssen stimmen, *„WDR zwei"* ist WDR 2), *„spiel Radio Bob"* sucht nur Sender,
 *„spiel Radio"* setzt den letzten fort. *„Radio aus"* oder *„mach die Musik aus"* stoppt den Player, mit dem man
 spricht, oder den genannten (*„… in der Küche"*) — nur wenn er gerade spielt, sonst ist vielleicht ein Gerät gemeint.
+Ein bloßes *„Stopp"* oder *„Halt"* stoppt ihn auch.
 
 Schläft ein benanntes Gerät (Spotify meldet 404), übergibt spotify-premium die Wiedergabe dorthin und versucht es
 noch einmal. Ein Satz braucht „spiel"/„play" oder ein Art-Wort (Lied, Song, Titel, Album, Band, Künstler, Playlist, Musik);

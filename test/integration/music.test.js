@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const {
     parseMusicPlayerRows,
     parseMusicCommand,
+    isBareStop,
     parseMusicStop,
     stationLike,
     youtubeMusicQuery,
@@ -640,6 +641,15 @@ test('parseMusicStop: "Radio aus", with a player or its room; anything else stay
     assert.equal(stop('Licht und Musik aus'), null);
     assert.equal(stop('Mach das Radio im Keller aus'), null, 'no player there: maybe a device');
     assert.equal(stop('Mach das Licht aus'), null);
+});
+
+test('isBareStop: nothing but a stop word', () => {
+    for (const text of ['Stop.', 'Halt!', 'Stopp jetzt bitte', 'Hör auf', 'Ruhe', 'Sei still', 'stop it', 'хватит']) {
+        assert.equal(isBareStop(text), true, text);
+    }
+    for (const text of ['Stopp das Radio', 'Rollladen stop', 'Timer stoppen', 'Aus', 'auf', 'sei', 'Haltestelle', '']) {
+        assert.equal(isBareStop(text), false, text);
+    }
 });
 
 test('stationLike: a number has to be the same, a number word is one, "Radio" may be missing', () => {

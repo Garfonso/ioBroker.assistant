@@ -129,6 +129,7 @@ import {
     musicRequestOf,
     musicResultData,
     parseMusicCommand,
+    isBareStop,
     parseMusicStop,
     parseMusicPlayerRows,
     playMusic,
@@ -5719,12 +5720,30 @@ class Assistant extends Adapter {
             });
             return res.text;
         }
-        const stop = this.musicPlayers.some(p => p.standard) ? parseMusicStop(question, this.musicPlayers) : null;
+        const bareStop = isBareStop(question);
+        const stop = this.musicPlayers.some(p => p.standard)
+            ? (parseMusicStop(question, this.musicPlayers) ?? (bareStop ? {} : null))
+            : null;
         const stopped = stop ? await this.stopMusic(stop.player) : null;
         if (stopped !== null) {
             this.journal?.note({ tier: 'nlu', detail: 'music stop' });
             this.journal?.step({ stage: 'music', title: 'Music stopped' });
             return stopped;
+        }
+        // "Stop" and nothing plays: a model would take seconds to ask what is meant. Only the players of Spotify and
+        // YouTube are still its job, their state is not known here.
+        if (bareStop && !this.youtubePlayers.length && this.musicPlayers.every(p => p.standard)) {
+            this.journal?.note({ tier: 'nlu', detail: 'stop' });
+            this.journal?.step({ stage: 'nlu', title: 'Stop: nothing plays here' });
+            if (this.requestOrigin.getStore()?.voice) {
+                return ''; // the wake word already ended what the satellite was saying
+            }
+            const lang = this.answerLanguage();
+            return lang === 'ru'
+                ? 'Сейчас ничего не играет.'
+                : lang === 'de'
+                  ? 'Hier läuft gerade nichts.'
+                  : 'Nothing is playing.';
         }
         if (this.musicPlayers.length && !guessed) {
             this.journal?.step({ stage: 'music', title: 'Not a music command' });
@@ -9436,7 +9455,8 @@ class Assistant extends Adapter {
         const lang = this.answerLanguage();
         const players = req.kind === 'radio' ? this.musicPlayers.filter(p => p.standard) : this.musicPlayers;
         // without a named player the device that was spoken to plays
-        const player = playerFor(players, playerName, this.musicHere());
+        const here = this.musicHere();
+        const player = playerFor(players, playerName, here);
         if (!player) {
             const names = players.map(p => p.name).join(', ');
             return playerName?.trim()
@@ -9450,7 +9470,8 @@ class Assistant extends Adapter {
             ask: (command, message) => this.askMusicOf(player, command, message),
             language: lang,
             gender: this.voiceGender(lang),
-            sayPlayer: this.musicPlayers.length > 1,
+            // Music that plays where it was asked for needs no "on …"
+            sayPlayer: this.musicPlayers.length > 1 && !(here.satellite && player === playerFor(players, '', here)),
         });
         const what = `${req.kind} "${req.query}"${req.artist ? ` by "${req.artist}"` : ''}`;
         if (res.ok) {
