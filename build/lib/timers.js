@@ -17,7 +17,12 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TimerManager = void 0;
+exports.findTimers = findTimers;
+exports.timersFromReply = timersFromReply;
+exports.timerName = timerName;
+exports.describeTimers = describeTimers;
 exports.formatDuration = formatDuration;
+const nlu_1 = require("./nlu");
 /** Largest delay `setTimeout` accepts (~24.8 days); longer timers are re-armed in chunks. */
 const MAX_TIMEOUT = 2 ** 31 - 1;
 /**
@@ -201,6 +206,63 @@ class TimerManager {
     }
 }
 exports.TimerManager = TimerManager;
+const wordsOf = (s) => (0, nlu_1.normalize)(s)
+    .split(/[^\p{L}\p{N}]+/u)
+    .map(w => w.replace(/(?<=\p{L}{2})timers?$/u, '')) // "Nudeltimer"
+    .filter(w => w && !(0, nlu_1.isTimerFiller)(w));
+/** The same word, also in another form: "Nudel" and "Nudeln", but not "Ei" and "Eis". */
+const alike = (a, b) => a === b ||
+    (Math.min(a.length, b.length) >= 3 && Math.abs(a.length - b.length) <= 2 && (a.startsWith(b) || b.startsWith(a)));
+/** The running timers with this name, duration and room; without any of them all. */
+function findTimers(timers, { label, duration, room }) {
+    const wanted = wordsOf(label || '');
+    return timers.filter(t => (!room || t.room === room) &&
+        (!duration || t.duration === duration) &&
+        // "the tea timer" is enough for "green tea"
+        wanted.every(w => wordsOf(t.label).some(name => alike(w, name))));
+}
+/**
+ * The timers meant by the answer to "which one?": "die Nudeln", "der mit zehn Minuten", "beide". Null when it answers
+ * something else, an empty list for "none of them".
+ */
+function timersFromReply(timers, reply) {
+    const words = (0, nlu_1.normalize)(reply)
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .trim();
+    if (/(?<![\p{L}])(alle[ns]?|beide[ns]?|all|both|все|оба)(?![\p{L}])/u.test(words)) {
+        return timers;
+    }
+    if (/^(?:nein|keine[nr]?|nichts|egal|no|none|neither|nothing|нет|никакой|ничего)(?![\p{L}])/u.test(words)) {
+        return [];
+    }
+    const said = wordsOf(words);
+    const named = timers.filter(t => wordsOf(t.label).some(name => said.some(w => alike(w, name))));
+    if (named.length) {
+        return named;
+    }
+    const duration = (0, nlu_1.parseDurationSeconds)(reply, true);
+    const same = duration ? findTimers(timers, { duration }) : [];
+    return same.length ? same : null;
+}
+/** What a timer is called in a sentence: its name, else what it was set to ("Timer über 10 Minuten"). */
+function timerName(t, lang) {
+    if (t.label) {
+        return t.label;
+    }
+    const dur = formatDuration(t.duration, lang);
+    return lang === 'ru' ? `таймер на ${dur}` : lang === 'de' ? `Timer über ${dur}` : `${dur} timer`;
+}
+/** The running timers with the time left: "Suppe: noch 4 Minuten, Timer über 10 Minuten: noch 9 Minuten". */
+function describeTimers(timers, now, lang) {
+    const left = (t) => {
+        const rem = formatDuration(Math.max(0, Math.round((t.fireAt - now) / 1000)), lang);
+        return lang === 'ru' ? `ещё ${rem}` : lang === 'de' ? `noch ${rem}` : `${rem} left`;
+    };
+    const text = timers.length === 1 && !timers[0].label
+        ? left(timers[0]) // the only one: no question which it is
+        : timers.map(t => `${timerName(t, lang)}: ${left(t)}`).join(', ');
+    return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+}
 /** Simple Russian plural selector (1 → one, 2–4 → few, else many; with the 11–14 exception). */
 function ruPlural(n, one, few, many) {
     const m10 = n % 10;

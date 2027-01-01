@@ -60,6 +60,7 @@ const context_1 = require("./lib/context");
 const ask_1 = require("./lib/ask");
 const messages_1 = require("./lib/messages");
 const presence_1 = require("./lib/presence");
+const ring_1 = require("./lib/ring");
 const targets_1 = require("./lib/targets");
 const rooms_1 = require("./lib/rooms");
 const routines_1 = require("./lib/routines");
@@ -197,6 +198,8 @@ const HELPER_ADAPTERS = new Map([
 ]);
 /** An empty `ask` from the same caller is reported at most this often. */
 const EMPTY_ASK_REPORT_MS = 60_000;
+/** How long the question which timer to cancel waits for its answer. */
+const TIMER_QUESTION_MS = 60_000;
 /** How long to wait for a device to confirm a write, and how often to look. */
 const ACK_TIMEOUT_MS = 2000;
 const ACK_POLL_MS = 150;
@@ -2685,8 +2688,10 @@ class Assistant extends adapter_core_1.Adapter {
      * question is captured without a wake word. Each transport has its own way: ESPHome carries it in the
      * announce request (`start_conversation`), UDP gets a `listen` control message, and a native satellite
      * receives the flag in the announce message.
+     *
+     * `transport` 'other' leaves the ESPHome satellites out: they ring on their own (see {@link ringOnDevice}).
      */
-    async deliverPcm(pcm, sampleRate, targetId, priority, listen = false) {
+    async deliverPcm(pcm, sampleRate, targetId, priority, listen = false, transport = 'all') {
         let delivered = 0;
         if (this.silenced(targetId, priority)) {
             this.log.debug(`Announcement suppressed — Do-Not-Disturb (${targetId || 'all satellites'}).`);
@@ -2735,7 +2740,7 @@ class Assistant extends adapter_core_1.Adapter {
             }
         }
         // ── ESPHome satellites: they fetch the clip from the media server by URL ──
-        if (this.esphome && !(targetId && this.nativeSatFrom.has(targetId))) {
+        if (this.esphome && transport === 'all' && !(targetId && this.nativeSatFrom.has(targetId))) {
             const device = targetId ? this.satDeviceById.get(targetId) || targetId : null;
             const allowed = this.esphome
                 .devices()
@@ -2801,16 +2806,9 @@ class Assistant extends adapter_core_1.Adapter {
             }
         }
     }
-    /**
-     * Play an uploaded sound asset (a `sounds/*.mp3|wav|…` file in this instance's file storage) on the
-     * satellites. Jingles bypass Do-Not-Disturb (a timer/alarm the user set should be heard). Returns the
-     * jingle's duration in seconds so the caller can wait before speaking a following announcement.
-     */
-    async playStoredSound(name, targetId) {
-        const clean = (name || '').trim();
-        if (!clean) {
-            return 0;
-        }
+    /** An uploaded sound asset (a `sounds/*.mp3|wav|…` file in this instance's file storage) as PCM. */
+    async loadSound(name) {
+        const clean = name.trim();
         // The fileSelector may return the name with or without its `sounds/` folder — try both.
         const candidates = clean.includes('/') ? [clean] : [clean, `sounds/${clean}`];
         let data = null;
@@ -2830,18 +2828,33 @@ class Assistant extends adapter_core_1.Adapter {
         if (!data || !data.length) {
             throw new Error(`sound "${clean}" not found in ${this.namespace} file storage`);
         }
-        const { pcm, sampleRate } = await this.decodeAudioBufferToPcm(data);
-        const delivered = await this.deliverPcm(pcm, sampleRate, targetId, true);
+        return this.decodeAudioBufferToPcm(data);
+    }
+    /**
+     * Play an uploaded sound on the satellites. Jingles bypass Do-Not-Disturb (a timer/alarm the user set should be
+     * heard). Returns the jingle's duration in seconds so the caller can wait before speaking a following announcement.
+     */
+    async playStoredSound(name, targetId, transport = 'all') {
+        const clean = (name || '').trim();
+        if (!clean) {
+            return 0;
+        }
+        const { pcm, sampleRate } = await this.loadSound(clean);
+        const delivered = await this.deliverPcm(pcm, sampleRate, targetId, true, false, transport);
         this.log.info(`Sound → ${targetId || 'all satellites'} (${delivered} channel(s)): ${clean}`);
         return pcm.length / 2 / sampleRate; // 16-bit mono → bytes/2 samples ÷ rate = seconds
+    }
+    /** How long a timer/alarm with this sound rings; 0 = it plays once. */
+    ringMs(sound) {
+        return sound ? Math.max(0, this.config.ringSeconds ?? 60) * 1000 : 0;
     }
     /**
      * Effect for an expiring timer/alarm: if a sound is set and `ringSeconds > 0`, ring (loop the sound)
      * until stopped by voice ("stop"/"halt"/…) or the ring timeout; otherwise play once + announce.
      */
     fireEffects(sound, announce, message, target) {
-        const ringMs = Math.max(0, this.config.ringSeconds ?? 60) * 1000;
-        if (sound && ringMs > 0) {
+        const ringMs = this.ringMs(sound);
+        if (ringMs > 0) {
             this.startRing(sound, message, announce, target, ringMs);
         }
         else {
@@ -2851,35 +2864,88 @@ class Assistant extends adapter_core_1.Adapter {
     /**
      * Ring: loop `sound` on `target` until stopped or `maxMs` elapses, announcing `message` once after the
      * first ring. The user silences it by saying a stop word (handled in {@link produceAnswer}), writing
-     * `stopRinging`, or it auto-stops after the timeout.
+     * `stopRinging`, or it auto-stops after the timeout. ESPHome satellites ring on their own
+     * ({@link ringOnDevice}): there a sound must not interrupt the user who wants to stop it.
      */
     startRing(sound, message, announce, target, maxMs) {
         const session = {
             target,
             stopped: false,
-            timeout: null,
+            devices: this.esphomeTargets(target),
         };
         this.rings.push(session);
         this.setStateAsync('ringing', { val: true, ack: true }).catch(() => { });
         const endAt = Date.now() + maxMs;
-        let announced = false;
-        const tick = async () => {
-            if (session.stopped) {
-                return;
+        const spoken = announce ? message : '';
+        const loops = session.devices.map(device => this.ringOnDevice(session, device, sound, spoken, endAt));
+        if (!session.devices.length || this.hasOtherSatellites(target)) {
+            loops.push(this.ringElsewhere(session, sound, spoken, endAt));
+        }
+        void Promise.all(loops)
+            .catch(async (e) => {
+            this.log.debug(`ring failed: ${e.message}`);
+            // No sound (ffmpeg or the file is missing): at least say it
+            if (spoken && !session.stopped) {
+                await this.announceToSatellites(spoken, target, { priority: true });
             }
-            let dur = 1;
+        })
+            .catch(() => { })
+            .then(() => this.endRing(session));
+    }
+    /** The ESPHome satellites a target means (null = all that are connected). */
+    esphomeTargets(target) {
+        if (!this.esphome || (target && this.nativeSatFrom.has(target))) {
+            return [];
+        }
+        if (!target) {
+            return this.esphome.devices();
+        }
+        const device = this.satDeviceById.get(target) || target;
+        // One that is just reconnecting counts, too: the ring tries again until it is back
+        return this.voice?.devices().includes(device) ? [] : [device];
+    }
+    /** Does a target (null = all) include satellites that are not ESPHome devices? */
+    hasOtherSatellites(target) {
+        if (!target) {
+            return this.nativeSatFrom.size > 0 || !!this.voice?.devices().length;
+        }
+        const device = this.satDeviceById.get(target) || target;
+        return this.nativeSatFrom.has(target) || !!this.voice?.devices().includes(device);
+    }
+    /** The ring on one ESPHome satellite, see {@link ringUntilStopped}. */
+    async ringOnDevice(session, device, sound, message, endAt) {
+        const jingle = await this.loadSound(sound);
+        const first = [jingle];
+        if (message) {
             try {
-                dur = (await this.playStoredSound(sound, target)) || 1;
+                first.push(await this.synthesizeAnnouncement(message));
             }
             catch (e) {
-                this.log.debug(`ring play failed: ${e.message}`);
-                this.endRing(session);
-                return;
+                this.log.warn(`"${message}" not spoken: ${e.message}`);
             }
+        }
+        this.log.info(`Ring → ${device}: ${sound}${message ? ` and "${message}"` : ''}`);
+        const stopped = await (0, ring_1.ringUntilStopped)({
+            first,
+            loop: (0, ring_1.repeatSound)(jingle),
+            play: async (clip) => (await this.esphome?.ring(device, clip.pcm, clip.sampleRate)) ?? 'failed',
+            active: () => !session.stopped && Date.now() < endAt,
+            delay: ms => this.delay(ms),
+        });
+        if (stopped) {
+            this.log.info(`Ring stopped on the satellite ${device} (stop word or tap).`);
+            this.rings.filter(s => s.devices.includes(device)).forEach(s => this.endRing(s));
+        }
+    }
+    /** The ring on all satellites that are not ESPHome devices. */
+    async ringElsewhere(session, sound, message, endAt) {
+        let announced = !message;
+        do {
+            const dur = (await this.playStoredSound(sound, session.target, 'other')) || 1;
             if (session.stopped) {
                 return;
             }
-            if (!announced && announce && message) {
+            if (!announced) {
                 announced = true;
                 await this.delay(Math.min(dur * 1000 + 150, 6000)); // let the jingle finish, then speak once
                 if (session.stopped) {
@@ -2887,25 +2953,24 @@ class Assistant extends adapter_core_1.Adapter {
                 }
                 // Priority like the jingle above: a timer the user set themselves is not an unsolicited
                 // announcement, and hearing the gong followed by silence would be worse than either.
-                await this.announceToSatellites(message, target, { priority: true }).catch(() => { });
+                const { pcm, sampleRate } = await this.synthesizeAnnouncement(message);
+                await this.deliverPcm(pcm, sampleRate, session.target, true, false, 'other');
             }
             if (session.stopped) {
                 return;
             }
-            if (Date.now() >= endAt) {
-                this.endRing(session);
-                return;
-            }
-            session.timeout = setTimeout(() => void tick(), Math.max(300, Math.round(dur * 1000) + 700));
-        };
-        void tick();
+            await this.delay(Math.max(300, Math.round(dur * 1000) + ring_1.RING_PAUSE_MS));
+        } while (!session.stopped && Date.now() < endAt);
+    }
+    async synthesizeAnnouncement(text) {
+        const engine = await this.buildTtsEngine();
+        return engine.synthesize(text, this.config.voiceLanguage || this.language || '');
     }
     /** Remove a ring session and clear the "ringing" state when the last one ends. */
     endRing(session) {
-        session.stopped = true;
-        if (session.timeout) {
-            clearTimeout(session.timeout);
-            session.timeout = null;
+        if (!session.stopped) {
+            session.stopped = true;
+            session.devices.forEach(d => void this.esphome?.silenceRing(d).catch(() => { }));
         }
         const i = this.rings.indexOf(session);
         if (i >= 0) {
@@ -4675,6 +4740,8 @@ class Assistant extends adapter_core_1.Adapter {
     }
     /** Per source: whether its last {@link answer} asked the user something (LLM-signalled via [[LISTEN]]). */
     followUps = new Map();
+    /** Per source: the timers it was asked about ("Which timer?") and until when an answer counts. */
+    timerQuestions = new Map();
     /**
      * The language the answering tier reported for exactly this answer text (pi-agent ≥ 0.10.1 `language`). The
      * transports hand the TTS only the text, so the TTS looks the language up by it.
@@ -4868,12 +4935,30 @@ class Assistant extends adapter_core_1.Adapter {
             });
             return res.text;
         }
-        const stop = this.musicPlayers.some(p => p.standard) ? (0, music_1.parseMusicStop)(question, this.musicPlayers) : null;
+        const bareStop = (0, music_1.isBareStop)(question);
+        const stop = this.musicPlayers.some(p => p.standard)
+            ? ((0, music_1.parseMusicStop)(question, this.musicPlayers) ?? (bareStop ? {} : null))
+            : null;
         const stopped = stop ? await this.stopMusic(stop.player) : null;
         if (stopped !== null) {
             this.journal?.note({ tier: 'nlu', detail: 'music stop' });
             this.journal?.step({ stage: 'music', title: 'Music stopped' });
             return stopped;
+        }
+        // "Stop" and nothing plays: a model would take seconds to ask what is meant. Only the players of Spotify and
+        // YouTube are still its job, their state is not known here.
+        if (bareStop && !this.youtubePlayers.length && this.musicPlayers.every(p => p.standard)) {
+            this.journal?.note({ tier: 'nlu', detail: 'stop' });
+            this.journal?.step({ stage: 'nlu', title: 'Stop: nothing plays here' });
+            if (this.requestOrigin.getStore()?.voice) {
+                return ''; // the wake word already ended what the satellite was saying
+            }
+            const lang = this.answerLanguage();
+            return lang === 'ru'
+                ? 'Сейчас ничего не играет.'
+                : lang === 'de'
+                    ? 'Hier läuft gerade nichts.'
+                    : 'Nothing is playing.';
         }
         if (this.musicPlayers.length && !guessed) {
             this.journal?.step({ stage: 'music', title: 'Not a music command' });
@@ -5030,7 +5115,7 @@ class Assistant extends adapter_core_1.Adapter {
         }
         // A ringing timer/alarm is silenced by a stop word ("stop"/"halt"/"aufhören"/…) — checked first so
         // it always wins over the normal pipeline while something is ringing.
-        if (this.rings.length && (0, nlu_1.isStopCommand)(question)) {
+        if (this.rings.length && (0, nlu_1.isRingStop)(question)) {
             const n = this.stopRinging();
             this.log.info(`Ring stopped by voice (${n} session(s)).`);
             this.journal?.note({ tier: 'stop' });
@@ -5053,6 +5138,11 @@ class Assistant extends adapter_core_1.Adapter {
                 });
                 return '';
             }
+        }
+        // "Which timer?" was asked: "the pasta", "the one with ten minutes", "both"
+        const timer = this.answerTimerQuestion(question, source);
+        if (timer !== null) {
+            return timer;
         }
         // "Dialogmodus an/aus": before the tiers, which would take it for a device ("Modus") or ask the cloud model
         const dialog = this.switchDialog(question, source);
@@ -6918,7 +7008,9 @@ class Assistant extends adapter_core_1.Adapter {
             now: () => Date.now(),
             log: this.log,
             onFire: t => {
-                this.mirrorTimer(t, 'finished');
+                // 'finished' makes the satellite ring with its own sound, and then the wake word or the stop word only
+                // stops that one. When the assistant rings there, the device must not ring as well.
+                this.mirrorTimer(t, this.ringMs(this.config.timerSound) ? 'cancelled' : 'finished');
                 this.onTimerFired(t);
             },
             onChange: list => {
@@ -7307,45 +7399,70 @@ class Assistant extends adapter_core_1.Adapter {
             const tail = info.label ? ` (${info.label})` : '';
             return pick(`Таймер на ${dur} установлен${tail}.`, `Timer auf ${dur} gestellt${tail}.`, `Timer set for ${dur}${tail}.`);
         }
-        if (intent.action === 'timerCancel') {
-            let victims = mgr.list();
-            if (intent.room) {
-                victims = victims.filter(t => t.room === intent.room);
-            }
-            if (intent.label) {
-                const l = intent.label.toLowerCase();
-                const byLabel = victims.filter(t => t.label && t.label.toLowerCase().includes(l));
-                if (byLabel.length) {
-                    victims = byLabel;
-                }
-            }
-            if (!victims.length) {
-                return pick('Активных таймеров нет.', 'Es laufen keine Timer.', 'There are no timers running.');
-            }
-            for (const t of victims) {
-                mgr.cancel(t.id);
-            }
-            if (victims.length === 1) {
-                return pick('Таймер отменён.', 'Timer abgebrochen.', 'Timer cancelled.');
-            }
-            return pick(`Отменено таймеров: ${victims.length}.`, `${victims.length} Timer abgebrochen.`, `Cancelled ${victims.length} timers.`);
-        }
-        // timerQuery
-        let list = mgr.list();
-        if (intent.room) {
-            list = list.filter(t => t.room === intent.room);
-        }
-        if (!list.length) {
+        const running = mgr.list();
+        if (!running.length) {
             return pick('Активных таймеров нет.', 'Es laufen keine Timer.', 'There are no timers running.');
         }
-        const now = Date.now();
-        const parts = list.map(t => {
-            const rem = (0, timers_1.formatDuration)(Math.max(0, Math.round((t.fireAt - now) / 1000)), lang);
-            return t.label
-                ? pick(`${t.label}: ещё ${rem}`, `${t.label}: noch ${rem}`, `${t.label}: ${rem} left`)
-                : pick(`ещё ${rem}`, `noch ${rem}`, `${rem} left`);
-        });
-        return `${parts.join(', ')}.`;
+        const named = !!(intent.label || intent.durationSec || intent.room);
+        const meant = named
+            ? (0, timers_1.findTimers)(running, { label: intent.label, duration: intent.durationSec, room: intent.room })
+            : running;
+        if (intent.action === 'timerQuery') {
+            return (0, timers_1.describeTimers)(meant.length ? meant : running, Date.now(), lang);
+        }
+        // timerCancel: one that is not running cancels nothing, and with several "the timer" is a question
+        if (!meant.length) {
+            const list = (0, timers_1.describeTimers)(running, Date.now(), lang);
+            return pick(`Такого таймера нет. ${list}`, `So einen Timer gibt es nicht. ${list}`, `There is no such timer. ${list}`);
+        }
+        if (meant.length > 1 && !named && !intent.all) {
+            this.timerQuestions.set(source, { until: Date.now() + TIMER_QUESTION_MS, ids: meant.map(t => t.id) });
+            const names = meant.map(t => (0, timers_1.timerName)(t, lang));
+            const last = names.pop();
+            const list = pick(`${names.join(', ')} или ${last}`, `${names.join(', ')} oder ${last}`, `${names.join(', ')} or ${last}`);
+            return `${pick('Какой таймер', 'Welchen Timer', 'Which timer')}: ${list}? [[LISTEN]]`;
+        }
+        return this.cancelTimers(meant, running.length);
+    }
+    /** Cancel these timers and say which; `of` = how many were running. */
+    cancelTimers(timers, of) {
+        const lang = this.answerLanguage();
+        const pick = (ru, de, en) => (lang === 'ru' ? ru : lang === 'de' ? de : en);
+        timers.forEach(t => this.timers?.cancel(t.id));
+        if (timers.length > 1) {
+            return pick(`Отменено таймеров: ${timers.length}.`, `${timers.length} Timer abgebrochen.`, `Cancelled ${timers.length} timers.`);
+        }
+        const [t] = timers;
+        if (of === 1 && !t.label) {
+            return pick('Таймер отменён.', 'Timer abgebrochen.', 'Timer cancelled.');
+        }
+        const name = (0, timers_1.timerName)(t, lang);
+        return t.label
+            ? pick(`Таймер «${name}» отменён.`, `Timer ${name} abgebrochen.`, `Timer ${name} cancelled.`)
+            : pick(`Отменён ${name}.`, `${name} abgebrochen.`, `${name} cancelled.`);
+    }
+    /** The answer to "which timer?": null when nothing was asked or it is another request. */
+    answerTimerQuestion(question, source) {
+        const asked = this.timerQuestions.get(source);
+        this.timerQuestions.delete(source);
+        if (!asked || Date.now() > asked.until || !this.timers) {
+            return null;
+        }
+        const running = this.timers.list();
+        const meant = (0, timers_1.timersFromReply)(running.filter(t => asked.ids.includes(t.id)), question);
+        if (!meant) {
+            return null;
+        }
+        this.journal?.note({ tier: 'nlu', detail: 'timerCancel' });
+        this.journal?.step({ stage: 'nlu', title: 'Reply to "which timer?"', data: { timers: meant } });
+        const lang = this.answerLanguage();
+        return meant.length
+            ? this.cancelTimers(meant, running.length)
+            : lang === 'ru'
+                ? 'Хорошо.'
+                : lang === 'de'
+                    ? 'Ok.'
+                    : 'Okay.';
     }
     /** LLM tools for timers (set/list/cancel), appended to the MCP tool set so the cloud model can use them. */
     buildTimerTools() {
@@ -8321,7 +8438,8 @@ class Assistant extends adapter_core_1.Adapter {
         const lang = this.answerLanguage();
         const players = req.kind === 'radio' ? this.musicPlayers.filter(p => p.standard) : this.musicPlayers;
         // without a named player the device that was spoken to plays
-        const player = (0, music_1.playerFor)(players, playerName, this.musicHere());
+        const here = this.musicHere();
+        const player = (0, music_1.playerFor)(players, playerName, here);
         if (!player) {
             const names = players.map(p => p.name).join(', ');
             return playerName?.trim()
@@ -8335,7 +8453,8 @@ class Assistant extends adapter_core_1.Adapter {
             ask: (command, message) => this.askMusicOf(player, command, message),
             language: lang,
             gender: this.voiceGender(lang),
-            sayPlayer: this.musicPlayers.length > 1,
+            // Music that plays where it was asked for needs no "on …"
+            sayPlayer: this.musicPlayers.length > 1 && !(here.satellite && player === (0, music_1.playerFor)(players, '', here)),
         });
         const what = `${req.kind} "${req.query}"${req.artist ? ` by "${req.artist}"` : ''}`;
         if (res.ok) {

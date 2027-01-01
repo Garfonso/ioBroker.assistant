@@ -4,6 +4,7 @@ exports.SPOTIFY_MIN_VERSION = exports.OUTDATED = exports.ADAPTER_DOWN = exports.
 exports.spotifyTooOld = spotifyTooOld;
 exports.parseMusicPlayerRows = parseMusicPlayerRows;
 exports.parseMusicCommand = parseMusicCommand;
+exports.isBareStop = isBareStop;
 exports.parseMusicStop = parseMusicStop;
 exports.youtubeMusicQuery = youtubeMusicQuery;
 exports.titleCore = titleCore;
@@ -514,6 +515,15 @@ function parseMusicCommand(text, players, tvs = []) {
         ...(service ? { service } : {}),
         ...(guess ? { guess } : {}),
     };
+}
+const BARE_STOP_RE = /^(?:(?:sei )?(?:stop|stopp|stoppe|halt|anhalten|ruhe|ruhig|still|schluss|genug|aufhoeren|hoer auf|be quiet|quiet|silence|enough|стоп|хватит|тихо)(?: |$))+$/u;
+const BARE_STOP_FILLERS = new Set(['bitte', 'jetzt', 'mal', 'sofort', 'doch', 'please', 'now', 'it', 'пожалуйста']);
+/** "Stop", "Halt jetzt", "Hör auf": only that, without saying what. */
+function isBareStop(text) {
+    const words = (0, nlu_1.normalize)(text)
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter(w => w && !BARE_STOP_FILLERS.has(w));
+    return BARE_STOP_RE.test(words.join(' '));
 }
 const STOP_WORDS = new Set(['aus', 'stopp', 'stoppe', 'stop', 'beende', 'off', 'выключи', 'останови', 'стоп']);
 const PLAYBACK_WORDS = new Set(['radio', 'musik', 'music', 'радио', 'музыку', 'музыка']);

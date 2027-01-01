@@ -1289,6 +1289,8 @@ export function isRingStop(text: string): boolean {
         .replace(/\s+/g, ' ')
         .trim();
     return !!words && (isStopCommand(words) || RING_OFF_RE.test(words) || RING_THANKS_RE.test(words));
+}
+
 /** Words found in the normalized text, in the spelling of the original: "kaese" → "Käse". */
 function asSaid(words: string[], raw: string): string {
     const said = raw.replace(STRIP, ' ').split(/\s+/).filter(Boolean);
@@ -1297,6 +1299,7 @@ function asSaid(words: string[], raw: string): string {
         .join(' ')
         .trim();
 }
+
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The start of a word its inflected forms share: longer words drop more trailing characters. */

@@ -362,6 +362,7 @@ this:
 station of that name (numbers have to be right, *"WDR zwei"* is WDR 2), *"play radio Bob"* only looks for stations,
 *"play radio"* goes on with the last one. *"Radio off"* or *"stop the music"* stops the player you speak to, or the
 named one (*"… in the kitchen"*) — only while it plays, otherwise a device may be meant.
+Just *"stop"* stops it, too.
 
 If a named device sleeps (Spotify answers 404), spotify-premium transfers the playback to it and tries once more.
 A sentence needs "play"/"spiel" or a kind word (song, track, album, band, artist, playlist, music); "включи

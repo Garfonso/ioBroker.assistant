@@ -13,6 +13,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.Nlu = exports.MAX_COMMAND_WORDS = exports.HOUR_WORDS = void 0;
 exports.openClosedText = openClosedText;
 exports.spelledNumbersToDigits = spelledNumbersToDigits;
+exports.isTimerFiller = isTimerFiller;
 exports.parseClockTime = parseClockTime;
 exports.parseWeekdays = parseWeekdays;
 exports.parseDurationSeconds = parseDurationSeconds;
@@ -21,6 +22,7 @@ exports.mentionsScript = mentionsScript;
 exports.longTextWords = longTextWords;
 exports.dialogCommand = dialogCommand;
 exports.normalize = normalize;
+exports.isRingStop = isRingStop;
 exports.cyrillicToLatin = cyrillicToLatin;
 exports.splitCommands = splitCommands;
 const TURN_ON = new Set([
@@ -524,7 +526,7 @@ const BUTTON_ROLE = /^(?:button|action)(?:\.|$)/i;
  */
 const TIMER_RE = /(?:(?<![\p{L}])(reminder|remind|erinner\p{L}*|таймер\p{L}*|напомн\p{L}*)|timers?)(?![\p{L}])/iu;
 /** Words that turn a timer command into "cancel/stop the timer" (de/en/ru). */
-const TIMER_CANCEL_RE = /(?<![\p{L}])(abbrech\p{L}*|beend\p{L}*|stopp?\p{L}*|loesch\p{L}*|cancel|delete|remove|clear|отмен\p{L}*|удал\p{L}*|сброс\p{L}*|стоп)(?![\p{L}])/iu;
+const TIMER_CANCEL_RE = /(?<![\p{L}])(abbrech\p{L}*|brich|beend\p{L}*|stopp?\p{L}*|loesch\p{L}*|ausschalt\p{L}*|ausmach\p{L}*|abstell\p{L}*|(?:aus|ab|weg)$|cancel|delete|remove|clear|отмен\p{L}*|удал\p{L}*|сброс\p{L}*|стоп)(?![\p{L}])/iu;
 /** Number words → digits (normalized: umlauts expanded), de/en/ru, plus common fractions. */
 const NUMBER_WORDS = {
     ein: '1',
@@ -817,8 +819,19 @@ const LABEL_STOP_WORDS = new Set([
     'секунду',
     'секунды',
 ]);
+/** Is this (normalized) word no part of a timer's name: an article, a unit, "timer" itself? */
+function isTimerFiller(word) {
+    return LABEL_STOP_WORDS.has(word);
+}
 /** Marker words after which a timer label follows ("… an die Nudeln", "remind me to call mom"). */
 const LABEL_MARKERS = new Set(['an', 'fuer', 'for', 'to', 'about', 'про']);
+/** Words next to "timer" that are no name of it ("stell timer …", "neuer timer", "timer bitte"). */
+const NO_TIMER_NAME = /^(?:stell|setz|start|mach|gib|erstell|brich|stopp?|beend|loesch|abbrech|aus|ab|weg|cancel|delete|remove|clear|set|create|make|add|neue|new|another|weitere|zweite|dritte|erste|letzte|kurz|all|beide|both|every|saemtlich|lauf|running|active|aktiv|aktuell|bitte|please|mal|jetzt|now|sofort|und|oder|and|with|mit|von|vom|ueber|um|nach|bis|im|am|of|by|off|is|ist|sind|are|war|hab|have|has|gibt|geht|steht|wie|wann|was|wo|welch|how|what|when|which|long|lang|viel|much|left|uebrig|rest|es|er|sie|ich|du|i|you|mein|dein|sein|unser|ander|kein|no|kannst|koennt|can|could|wird|ende|endet|fertig|noch|die|еще|мой|мои|все|оба|новый|ещ|поставь|установи|заведи|включи|запусти|сделай|отмен|удал|сброс|стоп|пожалуйста|сколько|как|какие|когда|осталось)/u;
+/** "nudeltimer", "nudel-timer" → "nudel"; a kitchen timer is just a timer. */
+const TIMER_COMPOUND_RE = /^(\p{L}{2,}?)-?timers?$/u;
+const PLAIN_TIMER_COMPOUND = /^(?:kuechen|kurzzeit|eieruhr|kitchen|count-?down|minuten|stunden|sekunden)$/u;
+/** Every running timer is meant. */
+const ALL_TIMERS_RE = /(?<![\p{L}])(alle[ns]?|beide[ns]?|saemtliche[ns]?|all|both|every|все|оба)(?![\p{L}])/u;
 // ── Alarms / wake-ups at a fixed clock time (de/en/ru) ──────────────────────
 /**
  * Marks a command as being about an alarm / wake-up ("Wecker", "weck mich", "alarm", "будильник"). Like
@@ -1107,6 +1120,29 @@ function normalize(s) {
         .replace(/ё/g, 'е');
 }
 const STRIP = /[.,!?;:()[\]]/g;
+/** What else silences a ring, as the whole sentence: "aus", "Wecker aus", "mach den Timer aus", "ok, danke". */
+const RING_OFF_RE = /^(?:(?:mach|schalt|stell)e?\s+)?(?:(?:den|das|the|turn off|switch off|выключи)\s+)*(?:timer|wecker|alarm|таймер|будильник)?\s*(?:aus|ab|weg|off|ausmachen|ausschalten)?$/u;
+const RING_THANKS_RE = /^(?:(?:ok|okay|ja|yes|да|danke|thanks|thank you|спасибо|хорошо)\s*)+$/u;
+/**
+ * True if the text silences a ringing timer/alarm: a stop word, or a short sentence that can only mean the ring while
+ * one is heard. "Licht aus" is not one: it names a device.
+ */
+function isRingStop(text) {
+    const words = normalize(text)
+        .replace(STRIP, ' ')
+        .replace(/(?<![\p{L}])(?:bitte|please|jetzt|now|пожалуйста)(?![\p{L}])/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return !!words && (isStopCommand(words) || RING_OFF_RE.test(words) || RING_THANKS_RE.test(words));
+}
+/** Words found in the normalized text, in the spelling of the original: "kaese" → "Käse". */
+function asSaid(words, raw) {
+    const said = raw.replace(STRIP, ' ').split(/\s+/).filter(Boolean);
+    return words
+        .map(w => said.find(s => normalize(s) === w) ?? w)
+        .join(' ')
+        .trim();
+}
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** The start of a word its inflected forms share: longer words drop more trailing characters. */
 function stemOf(word) {
@@ -1570,7 +1606,13 @@ class Nlu {
         // "timer …" stays a timer even if it also mentions "wecker").
         const alarmDomain = isAlarm && !isTimer;
         const room = this.findRoom(joined) || undefined;
-        const label = () => this.findTimerLabel(norm) || undefined;
+        const label = () => this.findTimerLabel(norm, raw) || (isTimer && this.findTimerName(norm, raw, room)) || undefined;
+        // "den 10-Minuten-Timer abbrechen": which one is meant, not a new one
+        const which = () => ({
+            label: label(),
+            durationSec: parseDurationSeconds(norm.replace(/-/g, ' '), false) ?? undefined,
+            room,
+        });
         const alarm = (hour, minute, confidence) => ({
             action: 'alarmSet',
             hour,
@@ -1581,7 +1623,9 @@ class Nlu {
             confidence,
         });
         if (TIMER_CANCEL_RE.test(norm)) {
-            return { action: alarmDomain ? 'alarmCancel' : 'timerCancel', label: label(), room, confidence: 0.9 };
+            return alarmDomain
+                ? { action: 'alarmCancel', label: label(), room, confidence: 0.9 }
+                : { action: 'timerCancel', ...which(), all: ALL_TIMERS_RE.test(norm) || undefined, confidence: 0.9 };
         }
         // Clock time first (parsed from the raw text — the normalized `norm` has ':' stripped, which would
         // turn "6:30" into "6 30"). The "um H" rule already refuses a following duration unit, and the ru
@@ -1608,14 +1652,16 @@ class Nlu {
             }
             return { action: 'timerSet', durationSec: bare, label: label(), room, confidence: 0.9 };
         }
-        return { action: alarmDomain ? 'alarmQuery' : 'timerQuery', room, confidence: 0.7 };
+        return alarmDomain
+            ? { action: 'alarmQuery', room, confidence: 0.7 }
+            : { action: 'timerQuery', ...which(), confidence: 0.7 };
     }
     /**
      * Extract a timer label: the text after the last marker word ("an", "for", "to", "про", …), stripped
      * of duration/number/filler tokens. "erinnere mich in 5 minuten an den ofen" → "ofen"; "timer für 5
-     * minuten" → "" (no label). Operates on the normalized text (lowercased) — fine for a spoken reply.
+     * minuten" → "" (no label). Found in the normalized text, returned as it was said ("Käse").
      */
-    findTimerLabel(norm) {
+    findTimerLabel(norm, raw) {
         const tokens = norm.split(/\s+/).filter(Boolean);
         let start = -1;
         for (let i = 0; i < tokens.length; i++) {
@@ -1626,8 +1672,55 @@ class Nlu {
         if (start < 0 || start >= tokens.length) {
             return '';
         }
-        const words = tokens.slice(start).filter(w => !LABEL_STOP_WORDS.has(w) && !/^\d+([.,]\d+)?$/.test(w));
-        return words.join(' ').trim();
+        const words = tokens
+            .slice(start)
+            .filter(w => !LABEL_STOP_WORDS.has(w) &&
+            !/^\d+([.,]\d+)?$/.test(w) &&
+            numberWordValue(w) === null &&
+            !TIMER_CANCEL_RE.test(w));
+        return asSaid(words, raw);
+    }
+    /**
+     * The name of a timer without a marker word: "Timer Nudeln auf 10 Minuten", "Timer 10 Minuten Nudeln",
+     * "Nudeltimer", "den Nudeln-Timer abbrechen". Only the words right next to "timer" or the duration count.
+     */
+    findTimerName(norm, raw, room) {
+        const tokens = norm.split(/\s+/).filter(Boolean);
+        const at = tokens.findIndex(w => /timers?$|^таймер/u.test(w));
+        if (at < 0) {
+            return '';
+        }
+        const roomWords = normalize(room || '').split(/\s+/);
+        const isNumber = (w) => /^\d/.test(w) || NUMBER_WORDS[w] !== undefined || numberWordValue(w) !== null;
+        const isName = (w) => !!w &&
+            w.length > 1 &&
+            /^[\p{L}-]+$/u.test(w) &&
+            !LABEL_STOP_WORDS.has(w) &&
+            !NO_TIMER_NAME.test(w) &&
+            !isNumber(w) &&
+            !/(?:stunden?|minuten?|sekunden?)$/u.test(w) &&
+            !roomWords.includes(w);
+        const compound = TIMER_COMPOUND_RE.exec(tokens[at])?.[1];
+        if (compound && !PLAIN_TIMER_COMPOUND.test(compound)) {
+            const said = asSaid([tokens[at]], raw).slice(0, compound.length);
+            return isName(compound) ? (normalize(said) === compound ? said : compound) : '';
+        }
+        // "Timer Nudeln auf 10 Minuten": up to three words, as long as they can be a name
+        const after = tokens.slice(at + 1);
+        const end = after.findIndex(w => !isName(w));
+        const name = after.slice(0, end < 0 ? after.length : end);
+        if (name.length && name.length <= 3) {
+            return asSaid(name, raw);
+        }
+        // "Timer 10 Minuten Nudeln"
+        const isUnit = (w) => /^(?:stunden?|minuten?|min|sekunden?|hours?|minutes?|seconds?)$/u.test(w);
+        const units = after.filter(isUnit);
+        const tail = units.length ? after.slice(after.lastIndexOf(units[units.length - 1]) + 1) : [];
+        if (tail.length && tail.length <= 3 && tail.every(isName)) {
+            return asSaid(tail, raw);
+        }
+        // "Nudel Timer 10 Minuten": a verb or an article there is no name
+        return isName(tokens[at - 1]) ? asSaid([tokens[at - 1]], raw) : '';
     }
     /**
      * "What time is it?" / "What's the date/day today?" (de/en/ru) → a device-independent time or date

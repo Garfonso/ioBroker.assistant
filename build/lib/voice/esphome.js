@@ -186,6 +186,11 @@ const LONG_PAUSE_FACTOR = 1.5;
  */
 const MIN_SPEECH_MS = 200;
 /**
+ * The same for a sound well above the gate. On a ThirdReality speaker (2027-01-01) "Halt!" had 180 ms above the silence
+ * level at RMS 2065 (gate 250): the recognition reads it without trouble, but it was dropped as a click.
+ */
+const MIN_LOUD_SPEECH_MS = 120;
+/**
  * Close the utterance when the device stops sending audio without ending the stream. Seen on a ThirdReality
  * speaker: the audio stopped after 2.7 s, and the satellite showed "listening" for the 30 s of
  * {@link PIPELINE_TIMEOUT_MS}. A device streams every few tens of ms while the mic is open.
@@ -261,6 +266,16 @@ const DIALOG_PAUSE_MS = 250;
 const DIALOG_REOPEN_MS = 6000;
 /** A reply that ended this much earlier than its length was cut on the device. */
 const REPLY_CUT_MS = 500;
+/** A clip that ends this fast was not stopped by anybody: the device could not play it. */
+const PLAYBACK_FAILED_MS = 300;
+/** A device that does not report the end of a clip: it counts as played this long after it should be over. */
+const PLAYBACK_GRACE_MS = 3000;
+/** The end of a clip reported this soon after another one replaced it is the end of the replaced one. */
+const REPLACED_CLIP_MS = 1000;
+/** After a ring was cut off: how long to wait for the request a wake word opens (a stop word or a tap opens none). */
+const RING_WAKE_MS = 700;
+/** Quiet after a reply before a ring goes on, so the microphone of a follow-up question can open. */
+const RING_RESUME_MS = 1500;
 /** "Yes" and "no" as a button answer is passed on: the words of the satellite's language, which pi-agent also takes. */
 const YES_NO = {
     en: ['Yes', 'No'],
@@ -573,6 +588,19 @@ class EsphomeSatellites {
             .catch(e => this.opts.log.warn(`announce to ${c.deviceName} failed: ${e.message}`))));
         return targets.length;
     }
+    /**
+     * Play one clip of a ringing timer or alarm on one satellite and wait for its end. Unlike {@link announce} it never
+     * interrupts: an announcement ends the request a device is recording, so a sound repeated every second would leave
+     * no chance to say "stop".
+     */
+    async ring(device, pcm, sampleRate) {
+        const connection = this.connections.find(c => c.online && c.deviceName === device);
+        return connection ? connection.ring(pcm, sampleRate) : 'failed';
+    }
+    /** Cut off the ring clip playing on a satellite (stopped in the chat or by a script). */
+    async silenceRing(device) {
+        await this.connections.find(c => c.online && c.deviceName === device)?.silenceRing();
+    }
 }
 exports.EsphomeSatellites = EsphomeSatellites;
 /** One satellite: socket lifecycle, handshake, and the voice pipeline. */
@@ -625,6 +653,12 @@ class EsphomeConnection {
     stopping = false;
     capture = null;
     playbackTimer = null;
+    /** The clip playing now, a reply or an announcement; null once the device reported its end. */
+    playback = null;
+    /** When a clip replaced one that was still playing, 0 = the end of that one was reported. */
+    replacedAt = 0;
+    /** When the last clip that was no ring ended. */
+    spokeAt = 0;
     password;
     /** The configured encryption key ('' = plain text) and, once checked in {@link start}, its bytes. */
     encryptionKey;
@@ -765,6 +799,7 @@ class EsphomeConnection {
     onDisconnected() {
         this.clearTimers();
         this.abortCapture();
+        this.endPlayback('replaced');
         // A reply still being worked out must not land on the next connection, in the middle of another run.
         this.run++;
         this.runOpen = false;
@@ -1021,6 +1056,11 @@ class EsphomeConnection {
                 this.onAudio(message);
                 return;
             case 'VoiceAssistantAnnounceFinished':
+                if (Date.now() - this.replacedAt < REPLACED_CLIP_MS) {
+                    this.replacedAt = 0;
+                    return; // the end of the clip that the one playing now replaced
+                }
+                this.endPlayback('finished');
                 if (this.playbackTimer) {
                     clearTimeout(this.playbackTimer);
                     this.playbackTimer = null;
@@ -1339,6 +1379,7 @@ class EsphomeConnection {
             minStartLevel: this.speechLevel || exports.DEFAULT_SPEECH_LEVEL,
             minEndLevel: Math.round((this.speechLevel || exports.DEFAULT_SPEECH_LEVEL) * SILENCE_SHARE),
             minSpeechMs: MIN_SPEECH_MS,
+            minLoudSpeechMs: MIN_LOUD_SPEECH_MS,
         });
     }
     /** Last resort for a recording that never ends; in dialog mode per window. */
@@ -1847,6 +1888,7 @@ class EsphomeConnection {
             this.event(EVENT.TTS_END, { url });
             // linux-voice-assistant reads the flag here (ignoring "0"), ESPHome at INTENT_END
             this.event(EVENT.RUN_END, conversation);
+            this.startPlayback((ttsPcm.length / 2 / sampleRate) * 1000);
             this.noteDialogReply((ttsPcm.length / 2 / sampleRate) * 1000);
             this.questionUntil = followUp ? Date.now() + (ttsPcm.length / 2 / sampleRate) * 1000 + QUESTION_OPEN_MS : 0;
             this.armPlaybackTimeout();
@@ -1880,6 +1922,7 @@ class EsphomeConnection {
             this.event(EVENT.TTS_START, { text: '' });
             this.event(EVENT.TTS_END, { url });
             this.event(EVENT.RUN_END, { continue_conversation: '1' });
+            this.startPlayback((clip.length / 2 / sampleRate) * 1000);
             this.noteDialogReply((clip.length / 2 / sampleRate) * 1000);
             this.armPlaybackTimeout();
         }
@@ -2000,24 +2043,99 @@ class EsphomeConnection {
             // the language of a wake word said hours ago.
             this.endConversation();
         }
+        const url = await this.publish(pcm, sampleRate);
+        const ms = (pcm.length / 2 / sampleRate) * 1000;
+        if (startConversation) {
+            // The microphone the device opens after it is wanted; for a question a button press answers it, too
+            this.ignoreFollowUpUntil = 0;
+            if (question) {
+                this.questionUntil = Date.now() + ms + QUESTION_OPEN_MS;
+            }
+        }
+        this.sendAnnounce(url, ms, text, startConversation);
+    }
+    sendAnnounce(url, ms, text = '', startConversation = false, ended) {
         const request = new esphomeProto_1.pb.VoiceAssistantAnnounceRequest();
-        request.setMediaId(await this.publish(pcm, sampleRate));
+        request.setMediaId(url);
         // What a device with a screen shows while it plays (its on_tts_start)
         request.setText(text);
         request.setPreannounceMediaId('');
         // Needs feature flag 32 (START_CONVERSATION); on a device without it the clip still plays and
         // only the microphone stays shut, so there is nothing to guard here.
         request.setStartConversation(startConversation);
-        if (startConversation) {
-            // The microphone the device opens after it is wanted; for a question a button press answers it, too
-            this.ignoreFollowUpUntil = 0;
-            if (question) {
-                this.questionUntil = Date.now() + (pcm.length / 2 / sampleRate) * 1000 + QUESTION_OPEN_MS;
-            }
-        }
         this.status('speaking');
+        this.startPlayback(ms, ended);
         this.send(request);
         this.armPlaybackTimeout();
+    }
+    /** A clip was handed to the device; one still playing is replaced by it. */
+    startPlayback(ms, ended) {
+        if (this.playing) {
+            this.replacedAt = Date.now();
+        }
+        this.endPlayback('replaced');
+        this.playback = { startedAt: Date.now(), ms, ended };
+    }
+    endPlayback(end) {
+        const playback = this.playback;
+        this.playback = null;
+        if (playback && !playback.ended) {
+            this.spokeAt = Date.now();
+        }
+        playback?.ended?.(end);
+    }
+    /** A clip is playing, as far as we know: not every firmware reports the end of each one. */
+    get playing() {
+        return !!this.playback && Date.now() < this.playback.startedAt + this.playback.ms + PLAYBACK_GRACE_MS;
+    }
+    /** See {@link EsphomeSatellites.ring}. */
+    async ring(pcm, sampleRate) {
+        const inUse = () => !!this.capture || this.runOpen || this.playing;
+        if (inUse() || Date.now() - this.spokeAt < RING_RESUME_MS) {
+            return 'busy';
+        }
+        let url;
+        try {
+            url = await this.publish(pcm, sampleRate);
+        }
+        catch (e) {
+            this.opts.log.debug(`ESPHome ${this.deviceName}: ring not played — ${e.message}`);
+            return 'failed';
+        }
+        if (!this.online || inUse()) {
+            return this.online ? 'busy' : 'failed'; // the wake word was said meanwhile
+        }
+        const ms = (pcm.length / 2 / sampleRate) * 1000;
+        const startedAt = Date.now();
+        const run = this.run;
+        const end = await new Promise(resolve => {
+            const timer = setTimeout(() => resolve('finished'), ms + PLAYBACK_GRACE_MS);
+            timer.unref();
+            this.sendAnnounce(url, ms, '', false, how => {
+                clearTimeout(timer);
+                resolve(how);
+            });
+        });
+        const playedMs = Date.now() - startedAt;
+        if (end === 'replaced') {
+            return 'busy';
+        }
+        if (playedMs + REPLY_CUT_MS >= ms) {
+            return 'played';
+        }
+        // Cut off. A wake word opens a request right after it: the ring waits for that. Else somebody stopped it.
+        await new Promise(resolve => setTimeout(resolve, RING_WAKE_MS));
+        if (inUse() || this.run !== run) {
+            return 'busy';
+        }
+        return playedMs < PLAYBACK_FAILED_MS ? 'failed' : 'stopped';
+    }
+    /** See {@link EsphomeSatellites.silenceRing}. */
+    async silenceRing() {
+        if (this.playing && this.playback?.ended) {
+            // Nothing in the protocol stops an announcement, but the next one replaces it.
+            await this.announce(Buffer.alloc(Math.round(MIC_SAMPLE_RATE / 10) * 2), MIC_SAMPLE_RATE);
+        }
     }
     /** The format replies should have on this device, from what its media player announced. */
     replyFormat() {

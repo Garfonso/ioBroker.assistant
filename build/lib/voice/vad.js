@@ -53,6 +53,8 @@ function rms(pcm) {
  * cannot pull the floor up to its own level before it has been recognised as speech.
  */
 const NOISE_RISE = 0.02;
+/** A sound this many times the speech threshold is clearly a voice nearby, see `minLoudSpeechMs`. */
+const LOUD_FACTOR = 2;
 class SpeechDetector {
     frameBytes;
     frameMs;
@@ -62,6 +64,7 @@ class SpeechDetector {
     longSilenceMs;
     longAfterMs;
     minSpeechMs;
+    minLoudSpeechMs;
     speechGapMs;
     maxMs;
     startTimeoutMs;
@@ -86,6 +89,8 @@ class SpeechDetector {
     judgedFromMs = -1;
     /** A crossing of {@link startLevel} that has not yet lasted {@link minSpeechMs}: its start, -1 = none. */
     candidateMs = -1;
+    /** The loudest frame of the candidate. */
+    candidatePeak = 0;
     /** Quiet since the last loud frame of the candidate. */
     candidateQuietMs = 0;
     /** Sound above {@link endLevel} since the candidate (and then the speech) started, in ms. */
@@ -102,7 +107,7 @@ class SpeechDetector {
      * or a voice that was simply too quiet for the gate.
      */
     analysedPeak = 0;
-    constructor({ sampleRate = 16000, frameMs = 30, startLevel = 700, endLevel = 400, silenceMs = 900, longSilenceMs = 0, longAfterMs = 0, minSpeechMs = 0, speechGapMs = 300, maxMs = 12000, startTimeoutMs = 0, skipMs = 0, adaptive = false, minStartLevel = 250, minEndLevel = 150, startFactor = 3.5, endFactor = 2, warmupMs = 150, } = {}) {
+    constructor({ sampleRate = 16000, frameMs = 30, startLevel = 700, endLevel = 400, silenceMs = 900, longSilenceMs = 0, longAfterMs = 0, minSpeechMs = 0, minLoudSpeechMs = 0, speechGapMs = 300, maxMs = 12000, startTimeoutMs = 0, skipMs = 0, adaptive = false, minStartLevel = 250, minEndLevel = 150, startFactor = 3.5, endFactor = 2, warmupMs = 150, } = {}) {
         this.frameBytes = Math.round((sampleRate * frameMs) / 1000) * 2;
         this.frameMs = frameMs;
         this.fixedStart = startLevel;
@@ -111,6 +116,7 @@ class SpeechDetector {
         this.longSilenceMs = longSilenceMs;
         this.longAfterMs = longAfterMs;
         this.minSpeechMs = minSpeechMs;
+        this.minLoudSpeechMs = minLoudSpeechMs || minSpeechMs;
         this.speechGapMs = speechGapMs;
         this.maxMs = maxMs;
         this.startTimeoutMs = startTimeoutMs;
@@ -235,6 +241,7 @@ class SpeechDetector {
                 if (this.candidateMs < 0) {
                     if (level >= this.startLevel) {
                         this.candidateMs = this.elapsedMs - this.frameMs;
+                        this.candidatePeak = level;
                         this.candidateQuietMs = 0;
                         this.voicedMs = this.frameMs;
                         this.longestSoundMs = Math.max(this.longestSoundMs, this.voicedMs);
@@ -242,6 +249,7 @@ class SpeechDetector {
                 }
                 else if (level >= this.endLevel) {
                     this.voicedMs += this.frameMs;
+                    this.candidatePeak = Math.max(this.candidatePeak, level);
                     this.candidateQuietMs = 0;
                     this.longestSoundMs = Math.max(this.longestSoundMs, this.voicedMs);
                 }
@@ -252,7 +260,8 @@ class SpeechDetector {
                         this.voicedMs = 0;
                     }
                 }
-                if (this.candidateMs >= 0 && this.voicedMs >= this.minSpeechMs) {
+                const loud = this.candidatePeak >= this.startLevel * LOUD_FACTOR;
+                if (this.candidateMs >= 0 && this.voicedMs >= (loud ? this.minLoudSpeechMs : this.minSpeechMs)) {
                     this.speechSeen = true;
                     this.speechStartMs = this.candidateMs;
                     // A gap inside the candidate already counts towards the end of the utterance.

@@ -9,7 +9,7 @@
  * Which player is meant comes from a settings table (name, spotify-premium instance, Spotify Connect device, room),
  * chosen like the YouTube players: the named one, else the one in the room of the request, else the first row.
  */
-import { HOUR_WORDS } from './nlu';
+import { HOUR_WORDS, normalize } from './nlu';
 import { findPlayer, fold, sameWord, similarName } from './youtube';
 import type { VoiceGender } from './voice/speechLanguage';
 
@@ -596,6 +596,18 @@ export function parseMusicCommand(text: string, players: NamedPlayer[], tvs: Nam
         ...(service ? { service } : {}),
         ...(guess ? { guess } : {}),
     };
+}
+
+const BARE_STOP_RE =
+    /^(?:(?:sei )?(?:stop|stopp|stoppe|halt|anhalten|ruhe|ruhig|still|schluss|genug|aufhoeren|hoer auf|be quiet|quiet|silence|enough|стоп|хватит|тихо)(?: |$))+$/u;
+const BARE_STOP_FILLERS = new Set(['bitte', 'jetzt', 'mal', 'sofort', 'doch', 'please', 'now', 'it', 'пожалуйста']);
+
+/** "Stop", "Halt jetzt", "Hör auf": only that, without saying what. */
+export function isBareStop(text: string): boolean {
+    const words = normalize(text)
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter(w => w && !BARE_STOP_FILLERS.has(w));
+    return BARE_STOP_RE.test(words.join(' '));
 }
 
 const STOP_WORDS = new Set(['aus', 'stopp', 'stoppe', 'stop', 'beende', 'off', 'выключи', 'останови', 'стоп']);
