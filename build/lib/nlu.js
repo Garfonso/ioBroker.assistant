@@ -514,6 +514,8 @@ const ON_OFF_QUERY_WORDS = [
  * is NOT here: it is a valid read-back for "is it on"). Used to keep pickControl off metering states.
  */
 const METER_SUFFIX = /(CONSUMPTION|ELECTRIC_POWER|CURRENT|VOLTAGE|ENERGY|POWER|LOWBAT|BATTERY|UNREACH|RSSI|TEMPERATURE)$/i;
+/** Roles of a control that is pressed, not switched (`button.stop.blind`). */
+const BUTTON_ROLE = /^(?:button|action)(?:\.|$)/i;
 // ── Timers / reminders (de/en/ru) ───────────────────────────────────────────
 /**
  * Marks a command as being about a countdown timer. Never fires on the bare word "time" ("what time is
@@ -2060,7 +2062,8 @@ class Nlu {
     /**
      * The device's on/off switch control (state id) other than `excludeStateId`, so a level command can also
      * power the device on. Role-based: a writable control with a `switch…` role wins; otherwise any writable
-     * boolean, non-metering control; '' if the device has no separate switch.
+     * boolean, non-metering control that is no button ("blind to 50 %" must not press its stop button); '' if the
+     * device has no separate switch.
      */
     findSwitch(device, excludeStateId) {
         const roles = device.roles || {};
@@ -2073,7 +2076,7 @@ class Nlu {
             if (/^switch(\.|$)/i.test(role)) {
                 return id; // a role-confirmed switch is the best match
             }
-            if (!fallback && device.types[key] === 'boolean') {
+            if (!fallback && device.types[key] === 'boolean' && !BUTTON_ROLE.test(role)) {
                 fallback = id; // any writable boolean control as a fallback
             }
         }

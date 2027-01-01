@@ -63,6 +63,7 @@ const presence_1 = require("./lib/presence");
 const targets_1 = require("./lib/targets");
 const rooms_1 = require("./lib/rooms");
 const routines_1 = require("./lib/routines");
+const levelSwitch_1 = require("./lib/levelSwitch");
 const home3d_1 = require("./lib/home3d");
 const standards_1 = require("./lib/standards");
 const quick_1 = require("./lib/quick");
@@ -464,6 +465,8 @@ class Assistant extends adapter_core_1.Adapter {
     satDeviceById = new Map();
     /** Satellite ids that already have the wake-word states — only ESPHome devices report any. */
     satWakeWordStatesEnsured = new Set();
+    /** Ids of the wake words each ESPHome satellite listens to, by the name of the device. */
+    activeWakeWords = new Map();
     /** Timers already mirrored onto the ESPHome satellites, so we can tell a cancel from an update. */
     mirroredTimers = new Map();
     /** Per satellite: resolves once its control objects exist, so state writes can wait for them. */
@@ -1144,6 +1147,10 @@ class Assistant extends adapter_core_1.Adapter {
         this.setStateAsync('text.request', { val: question, ack: true }).catch(() => { });
         this.setQuerySource(source);
         this.log.info(`Voice Q (${source}): ${question}`);
+        question = (0, wakeWordLanguage_1.withoutWakeWord)(question, [
+            ...(this.activeWakeWords.get(source) ?? []),
+            ...(origin.wakeWord ? [origin.wakeWord] : []),
+        ]);
         const answer = await this.answer(question, source, { satellite: source, ...origin });
         this.log.info(`Voice A (${source}): ${answer}`);
         this.setStateAsync('text.response', { val: answer, ack: true }).catch(() => { });
@@ -1746,6 +1753,7 @@ class Assistant extends adapter_core_1.Adapter {
      * adapter and is read back from the device rather than mirrored optimistically.
      */
     async updateSatelliteWakeWords(device, room, config) {
+        this.activeWakeWords.set(device, config.active);
         const id = await this.ensureSatelliteObjects(device, room);
         const base = `satellites.${id}`;
         if (!this.satWakeWordStatesEnsured.has(id)) {
@@ -6725,11 +6733,14 @@ class Assistant extends adapter_core_1.Adapter {
         if (!(await this.writeConfirmed(intent.stateId, intent.value))) {
             return pick(`${dev}${where} не ответило.`, `${dev}${where} hat nicht reagiert.`, `${dev}${where} did not respond.`);
         }
-        // Secondary write: also flip the device's on/off switch when setting a level (e.g. dimmer that needs
-        // an explicit power-on besides the level). Same device → covered by the write-ACL check above.
-        if (intent.also) {
-            this.log.debug(`NLU control ${device.name} (also): set_state ${intent.also.stateId} = ${intent.also.value}`);
-            await mcp.callTool('set_state', { id: intent.also.stateId, value: intent.also.value });
+        // The on/off switch of the same device → covered by the write-ACL check above.
+        if (intent.also && intent.stateId && intent.value !== undefined) {
+            const written = await (0, levelSwitch_1.switchAfterLevel)({
+                read: async (id) => (await this.getForeignStateAsync(id).catch(() => null))?.val,
+                write: (id, value) => mcp.callTool('set_state', { id, value }),
+                delay: ms => this.delay(ms),
+            }, { stateId: intent.stateId, value: intent.value }, intent.also);
+            this.log.debug(`NLU control ${device.name} (also): ${intent.also.stateId} ${written ? 'set to' : 'is already'} ${intent.also.value}`);
         }
         if (intent.action === 'on') {
             return pick(`${dev}${where} включено.`, `${dev}${where} wurde eingeschaltet.`, `${dev}${where} turned on.`);

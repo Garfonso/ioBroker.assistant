@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.wakeWordKey = wakeWordKey;
 exports.wakeWordLookupKey = wakeWordLookupKey;
+exports.withoutWakeWord = withoutWakeWord;
 exports.parseWakeWordProfiles = parseWakeWordProfiles;
 exports.parseWakeWordLanguages = parseWakeWordLanguages;
 exports.wakeWordLanguage = wakeWordLanguage;
@@ -41,6 +42,21 @@ function wakeWordLookupKey(name) {
     const text = String(name ?? '');
     const base = /^[ -~]*$/.test(text) ? (0, wakeWords_1.wakeWordBaseName)(text) : '';
     return wakeWordKey(base) || wakeWordKey(text);
+}
+/**
+ * The request without the wake word at its start: "Alexa, schalt das Licht an", said into a microphone that was open
+ * already. The rules would take the word for a device of its own ("Alexa TV"). Only in front of a punctuation mark:
+ * "Alexa TV an" names the device.
+ *
+ * @param text - What was said
+ * @param wakeWords - Phrases or ids of the wake words of the satellite
+ */
+function withoutWakeWord(text, wakeWords) {
+    const start = /^([^,.!?;:]+)[,.!?;:]+\s*(?=[\p{L}\p{N}])/u.exec(text);
+    const said = start ? wakeWordKey(start[1]) : '';
+    return start && said && wakeWords.some(word => wakeWordLookupKey(word) === said)
+        ? text.slice(start[0].length)
+        : text;
 }
 /**
  * The table of the settings as a map key ({@link wakeWordLookupKey}) → language and purpose. Rows without a wake word,
