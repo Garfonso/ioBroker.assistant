@@ -1332,8 +1332,9 @@ text is used.
 Both are set in plain language, in German, English or Russian, and both are created by the offline engine
 without a cloud call:
 
-- **Timer** (countdown) — "set a timer for 10 minutes", "timer 1 hour 30 minutes for the laundry", "how
-  long is left?", "cancel the timer".
+- **Timer** (countdown) — "set a timer for 10 minutes", "timer 1 hour 30 minutes for the laundry", "pasta timer
+  8 minutes", "how long is left on the timer?", "cancel the timer". With several timers say which one: "cancel the
+  pasta timer", "cancel the 10 minute timer", "cancel all timers" — otherwise the assistant asks.
 - **Alarm** (a fixed time, optionally recurring) — "wake me at 7", "alarm at 6:30 on weekdays", "which
   alarms do I have?", "delete the alarm".
 

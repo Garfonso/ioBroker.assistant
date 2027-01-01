@@ -239,6 +239,8 @@ train it twice.
 -->
 ### **WORK IN PROGRESS**
 * (@Garfonso) A question about a door or window contact is answered with "open" or "closed" instead of "on" or "off"
+* (@Garfonso) A timer gets its name also without "for" ("timer pasta 10 minutes"), and one without a name is called by its duration
+* (@Garfonso) "Cancel the 10 minute timer" cancels only that one, and with several timers running "cancel the timer" asks which one
 
 ### 1.24.0 (2026-12-27)
 * (@GermanBluefox) The passwords and encryption keys of the ESPHome satellites are stored encrypted (needs js-controller 7.0.7)

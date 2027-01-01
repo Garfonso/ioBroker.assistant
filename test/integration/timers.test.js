@@ -2,7 +2,13 @@
 // Integration test: countdown timer engine + NLU timer parsing (roadmap #2).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { TimerManager, formatDuration } = require('../../build/lib/timers.js');
+const {
+    TimerManager,
+    describeTimers,
+    findTimers,
+    formatDuration,
+    timersFromReply,
+} = require('../../build/lib/timers.js');
 const { Nlu, parseDurationSeconds, isStopCommand } = require('../../build/lib/nlu.js');
 
 // ── Duration parsing (de/en/ru) ─────────────────────────────────────────────
@@ -41,7 +47,7 @@ test('NLU: set timer with duration + label', () => {
     const r2 = nlu.parse('erinnere mich in 10 Minuten an die Nudeln');
     assert.equal(r2.action, 'timerSet');
     assert.equal(r2.durationSec, 600);
-    assert.equal(r2.label, 'nudeln');
+    assert.equal(r2.label, 'Nudeln', 'as it was said: a reply speaks it');
 });
 
 test('NLU: set timer picks up the room', () => {
@@ -187,4 +193,83 @@ test('formatDuration de/en/ru', () => {
     assert.equal(formatDuration(120, 'ru'), '2 минуты');
     assert.equal(formatDuration(300, 'ru'), '5 минут');
     assert.equal(formatDuration(10, 'en'), '10 seconds');
+});
+
+test('NLU: a timer gets its name also without "for"', () => {
+    for (const [text, durationSec, label] of [
+        ['Timer nudeln auf 10 Minuten.', 600, 'nudeln'], // field report 2027-01-01
+        ['Timer für Suppe 5 Minuten.', 300, 'Suppe'],
+        ['Stell einen Nudeltimer auf zehn Minuten', 600, 'Nudel'],
+        ['Nudel-Timer 8 Minuten', 480, 'Nudel'],
+        ['Pizza Timer 12 Minuten', 720, 'Pizza'],
+        ['Timer 10 Minuten Nudeln', 600, 'Nudeln'],
+        ['Timer grüner Tee 3 Minuten', 180, 'grüner Tee'],
+        ['Mach einen neuen Timer für den Käse, 12 Minuten', 720, 'Käse'],
+        ['set a pasta timer for 9 minutes', 540, 'pasta'],
+        // no names
+        ['Timer, 30 Sekunden.', 30, undefined],
+        ['Küchentimer 2 Minuten', 120, undefined],
+        ['Stelle bitte einen Timer auf 5 Minuten', 300, undefined],
+        ['Kannst du mir bitte einen Timer auf fünf Minuten stellen?', 300, undefined],
+        ['Zehn Minuten Timer', 600, undefined],
+        ['Timer 3 Minuten in der Küche', 180, undefined],
+        ['Timer auf eine halbe Stunde', 1800, undefined],
+        ['поставь таймер на 5 минут', 300, undefined],
+    ]) {
+        const r = nlu.parse(text);
+        assert.deepEqual([r.action, r.durationSec, r.label], ['timerSet', durationSec, label], text);
+    }
+});
+
+test('NLU: which timer to cancel or ask about', () => {
+    for (const [text, action, expected] of [
+        ['Zehn Minuten Timer abbrechen.', 'timerCancel', { durationSec: 600 }], // field report 2027-01-01
+        ['den 10-Minuten-Timer abbrechen', 'timerCancel', { durationSec: 600 }],
+        ['Nudeltimer abbrechen', 'timerCancel', { label: 'Nudel' }],
+        ['Timer für die Nudeln abbrechen', 'timerCancel', { label: 'Nudeln' }],
+        ['Brich den Timer für die Nudeln ab', 'timerCancel', { label: 'Nudeln' }],
+        ['Brich den Timer ab', 'timerCancel', {}],
+        ['Timer aus', 'timerCancel', {}],
+        ['Alle Timer abbrechen', 'timerCancel', { all: true }],
+        ['cancel all timers', 'timerCancel', { all: true }],
+        ['Wie lange läuft der Nudeltimer noch?', 'timerQuery', { label: 'Nudel' }],
+        ['Wie ist der Timer?', 'timerQuery', {}],
+        ['Welche Timer laufen noch?', 'timerQuery', {}],
+    ]) {
+        const { label, durationSec, all, action: got } = nlu.parse(text);
+        const named = Object.fromEntries(Object.entries({ label, durationSec, all }).filter(([, v]) => v !== undefined));
+        assert.deepEqual([got, named], [action, expected], text);
+    }
+});
+
+test('findTimers, timersFromReply and describeTimers: two timers, one with a name', () => {
+    const { mgr } = makeManager({ t: 0 });
+    const soup = mgr.add({ label: 'Suppe', duration: 300 });
+    const ten = mgr.add({ duration: 600 });
+    const all = mgr.list();
+
+    assert.deepEqual(findTimers(all, {}), [soup, ten]);
+    assert.deepEqual(findTimers(all, { duration: 600 }), [ten]);
+    assert.deepEqual(findTimers(all, { label: 'Suppen' }), [soup]);
+    assert.deepEqual(findTimers(all, { label: 'Pizza' }), []);
+    const egg = mgr.add({ label: 'Ei', duration: 420 });
+    const tea = mgr.add({ label: 'grüner Tee', duration: 180 });
+    assert.deepEqual(findTimers(mgr.list(), { label: 'Reis' }), [], 'an egg is no rice');
+    assert.deepEqual(findTimers(mgr.list(), { label: 'Tee' }), [tea]);
+    assert.deepEqual(findTimers(mgr.list(), { label: 'Ei' }), [egg]);
+
+    assert.deepEqual(timersFromReply(all, 'Die Suppe.'), [soup]);
+    assert.deepEqual(timersFromReply(all, 'den Suppentimer'), [soup]);
+    assert.deepEqual(timersFromReply(all, 'Den mit zehn Minuten.'), [ten]);
+    assert.deepEqual(timersFromReply(all, 'Beide!'), all);
+    assert.deepEqual(timersFromReply(all, 'keinen'), []);
+    assert.equal(timersFromReply(all, 'Mach das Licht an'), null, 'another request');
+    assert.equal(timersFromReply(all, 'den mit 7 Minuten'), null);
+
+    assert.equal(
+        describeTimers(all, 10_000, 'de'),
+        'Suppe: noch 4 Minuten 50 Sekunden, Timer über 10 Minuten: noch 9 Minuten 50 Sekunden.',
+    );
+    assert.equal(describeTimers([ten], 10_000, 'de'), 'Noch 9 Minuten 50 Sekunden.');
+    assert.equal(describeTimers([ten, soup], 0, 'en'), '10 minutes timer: 10 minutes left, Suppe: 5 minutes left.');
 });

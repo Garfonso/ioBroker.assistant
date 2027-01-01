@@ -1375,7 +1375,9 @@ Beide werden in normaler Sprache gestellt — deutsch, englisch oder russisch �
 Offline-Engine ohne Cloud-Aufruf:
 
 - **Timer** (Countdown) — „stell einen Timer auf 10 Minuten", „Timer 1 Stunde 30 Minuten für die
-  Wäsche", „wie lange noch?", „Timer abbrechen".
+  Wäsche", „Timer Nudeln 8 Minuten", „wie lange läuft der Timer noch?", „Timer abbrechen". Mit mehreren Timern sagst
+  du, welchen du meinst: „Nudeltimer abbrechen", „den 10-Minuten-Timer abbrechen", „alle Timer abbrechen" — sonst
+  fragt der Assistent nach.
 - **Wecker** (feste Uhrzeit, optional wiederkehrend) — „weck mich um 7", „Wecker um 6:30 wochentags",
   „welche Wecker habe ich?", „lösch den Wecker".
 

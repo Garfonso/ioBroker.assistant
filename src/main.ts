@@ -45,7 +45,15 @@ import {
     type NamedObjects,
     type TranslationSkip,
 } from './lib/nameTranslation';
-import { TimerManager, formatDuration, type TimerInfo } from './lib/timers';
+import {
+    describeTimers,
+    findTimers,
+    formatDuration,
+    TimerManager,
+    timerName,
+    timersFromReply,
+    type TimerInfo,
+} from './lib/timers';
 import { AlarmManager, formatClock, formatSpokenTime, formatWeekdays, type AlarmInfo } from './lib/alarms';
 import { MemoryStore, buildMemoryPrompt, type MemoryEntry } from './lib/memory';
 import {
@@ -444,6 +452,8 @@ const HELPER_ADAPTERS = new Map<string, 'piAgentInstance' | 'parakeetInstance' |
 /** An empty `ask` from the same caller is reported at most this often. */
 const EMPTY_ASK_REPORT_MS = 60_000;
 
+/** How long the question which timer to cancel waits for its answer. */
+const TIMER_QUESTION_MS = 60_000;
 /** How long to wait for a device to confirm a write, and how often to look. */
 const ACK_TIMEOUT_MS = 2000;
 const ACK_POLL_MS = 150;
@@ -5509,6 +5519,8 @@ class Assistant extends Adapter {
 
     /** Per source: whether its last {@link answer} asked the user something (LLM-signalled via [[LISTEN]]). */
     private readonly followUps = new Map<string, boolean>();
+    /** Per source: the timers it was asked about ("Which timer?") and until when an answer counts. */
+    private readonly timerQuestions = new Map<string, { until: number; ids: string[] }>();
 
     /**
      * The language the answering tier reported for exactly this answer text (pi-agent ≥ 0.10.1 `language`). The
@@ -5891,6 +5903,11 @@ class Assistant extends Adapter {
                 });
                 return '';
             }
+        }
+        // "Which timer?" was asked: "the pasta", "the one with ten minutes", "both"
+        const timer = this.answerTimerQuestion(question, source);
+        if (timer !== null) {
+            return timer;
         }
         // "Dialogmodus an/aus": before the tiers, which would take it for a device ("Modus") or ask the cloud model
         const dialog = this.switchDialog(question, source);
@@ -8313,50 +8330,88 @@ class Assistant extends Adapter {
             );
         }
 
-        if (intent.action === 'timerCancel') {
-            let victims = mgr.list();
-            if (intent.room) {
-                victims = victims.filter(t => t.room === intent.room);
-            }
-            if (intent.label) {
-                const l = intent.label.toLowerCase();
-                const byLabel = victims.filter(t => t.label && t.label.toLowerCase().includes(l));
-                if (byLabel.length) {
-                    victims = byLabel;
-                }
-            }
-            if (!victims.length) {
-                return pick('Активных таймеров нет.', 'Es laufen keine Timer.', 'There are no timers running.');
-            }
-            for (const t of victims) {
-                mgr.cancel(t.id);
-            }
-            if (victims.length === 1) {
-                return pick('Таймер отменён.', 'Timer abgebrochen.', 'Timer cancelled.');
-            }
-            return pick(
-                `Отменено таймеров: ${victims.length}.`,
-                `${victims.length} Timer abgebrochen.`,
-                `Cancelled ${victims.length} timers.`,
-            );
-        }
-
-        // timerQuery
-        let list = mgr.list();
-        if (intent.room) {
-            list = list.filter(t => t.room === intent.room);
-        }
-        if (!list.length) {
+        const running = mgr.list();
+        if (!running.length) {
             return pick('Активных таймеров нет.', 'Es laufen keine Timer.', 'There are no timers running.');
         }
-        const now = Date.now();
-        const parts = list.map(t => {
-            const rem = formatDuration(Math.max(0, Math.round((t.fireAt - now) / 1000)), lang);
-            return t.label
-                ? pick(`${t.label}: ещё ${rem}`, `${t.label}: noch ${rem}`, `${t.label}: ${rem} left`)
-                : pick(`ещё ${rem}`, `noch ${rem}`, `${rem} left`);
-        });
-        return `${parts.join(', ')}.`;
+        const named = !!(intent.label || intent.durationSec || intent.room);
+        const meant = named
+            ? findTimers(running, { label: intent.label, duration: intent.durationSec, room: intent.room })
+            : running;
+        if (intent.action === 'timerQuery') {
+            return describeTimers(meant.length ? meant : running, Date.now(), lang);
+        }
+
+        // timerCancel: one that is not running cancels nothing, and with several "the timer" is a question
+        if (!meant.length) {
+            const list = describeTimers(running, Date.now(), lang);
+            return pick(
+                `Такого таймера нет. ${list}`,
+                `So einen Timer gibt es nicht. ${list}`,
+                `There is no such timer. ${list}`,
+            );
+        }
+        if (meant.length > 1 && !named && !intent.all) {
+            this.timerQuestions.set(source, { until: Date.now() + TIMER_QUESTION_MS, ids: meant.map(t => t.id) });
+            const names = meant.map(t => timerName(t, lang));
+            const last = names.pop();
+            const list = pick(
+                `${names.join(', ')} или ${last}`,
+                `${names.join(', ')} oder ${last}`,
+                `${names.join(', ')} or ${last}`,
+            );
+            return `${pick('Какой таймер', 'Welchen Timer', 'Which timer')}: ${list}? [[LISTEN]]`;
+        }
+        return this.cancelTimers(meant, running.length);
+    }
+
+    /** Cancel these timers and say which; `of` = how many were running. */
+    private cancelTimers(timers: TimerInfo[], of: number): string {
+        const lang = this.answerLanguage();
+        const pick = (ru: string, de: string, en: string): string => (lang === 'ru' ? ru : lang === 'de' ? de : en);
+        timers.forEach(t => this.timers?.cancel(t.id));
+        if (timers.length > 1) {
+            return pick(
+                `Отменено таймеров: ${timers.length}.`,
+                `${timers.length} Timer abgebrochen.`,
+                `Cancelled ${timers.length} timers.`,
+            );
+        }
+        const [t] = timers;
+        if (of === 1 && !t.label) {
+            return pick('Таймер отменён.', 'Timer abgebrochen.', 'Timer cancelled.');
+        }
+        const name = timerName(t, lang);
+        return t.label
+            ? pick(`Таймер «${name}» отменён.`, `Timer ${name} abgebrochen.`, `Timer ${name} cancelled.`)
+            : pick(`Отменён ${name}.`, `${name} abgebrochen.`, `${name} cancelled.`);
+    }
+
+    /** The answer to "which timer?": null when nothing was asked or it is another request. */
+    private answerTimerQuestion(question: string, source: string): string | null {
+        const asked = this.timerQuestions.get(source);
+        this.timerQuestions.delete(source);
+        if (!asked || Date.now() > asked.until || !this.timers) {
+            return null;
+        }
+        const running = this.timers.list();
+        const meant = timersFromReply(
+            running.filter(t => asked.ids.includes(t.id)),
+            question,
+        );
+        if (!meant) {
+            return null;
+        }
+        this.journal?.note({ tier: 'nlu', detail: 'timerCancel' });
+        this.journal?.step({ stage: 'nlu', title: 'Reply to "which timer?"', data: { timers: meant } });
+        const lang = this.answerLanguage();
+        return meant.length
+            ? this.cancelTimers(meant, running.length)
+            : lang === 'ru'
+              ? 'Хорошо.'
+              : lang === 'de'
+                ? 'Ok.'
+                : 'Okay.';
     }
 
     /** LLM tools for timers (set/list/cancel), appended to the MCP tool set so the cloud model can use them. */
