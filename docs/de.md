@@ -1433,8 +1433,12 @@ heißt: nur sprechen.
 
 **Klingeldauer (Sekunden)** entscheidet, wie lange es weitergeht: über 0 wiederholt sich der Ton, bis
 jemand ihn stoppt, und die Ansage kommt einmal dazwischen. Stoppen geht **per Sprache** — „Stopp",
-„Halt", „aufhören" — und solange etwas klingelt, gewinnt dieses Wort immer gegen alles andere; außerdem
-über den State `stopRinging` oder aus einem Skript. `ringing` sagt dir, ob gerade etwas klingelt.
+„Halt", „aufhören", auch „Timer aus" oder „danke" — und solange etwas klingelt, gewinnt das immer gegen alles
+andere; außerdem über den State `stopRinging` oder aus einem Skript. `ringing` sagt dir, ob gerade etwas klingelt.
+
+Auf einem ESPHome-Satelliten ist es nach dem Aktivierungswort still, bis der Befehl beantwortet ist; war es kein
+Stopp, klingelt es danach weiter. Hat das Gerät ein eigenes Stoppwort oder lässt sich eine Ansage dort antippen,
+beendet das den Timer auch ohne Aktivierungswort.
 
 ```js
 sendTo('assistant.0', 'playSound', { sound: 'tuerklingel.mp3', room: 'Küche' });

@@ -75,6 +75,11 @@ export interface SpeechDetectorOptions {
      * first loud frame does. A click or a knock is over in 100 ms, the shortest "да" takes about 250.
      */
     minSpeechMs?: number;
+    /**
+     * The same for a sound that got clearly louder than the speech threshold ({@link LOUD_FACTOR}); 0 = no difference.
+     * A short word said at a normal distance ("Halt!") is over sooner than {@link minSpeechMs}.
+     */
+    minLoudSpeechMs?: number;
     /** A candidate start that falls quiet this long before reaching {@link minSpeechMs} is forgotten. */
     speechGapMs?: number;
     /** Hard cap on one utterance, in case the room never falls quiet. */
@@ -153,6 +158,9 @@ export interface VadReport {
  */
 const NOISE_RISE = 0.02;
 
+/** A sound this many times the speech threshold is clearly a voice nearby, see `minLoudSpeechMs`. */
+const LOUD_FACTOR = 2;
+
 export class SpeechDetector {
     private readonly frameBytes: number;
     private readonly frameMs: number;
@@ -162,6 +170,7 @@ export class SpeechDetector {
     private readonly longSilenceMs: number;
     private readonly longAfterMs: number;
     private readonly minSpeechMs: number;
+    private readonly minLoudSpeechMs: number;
     private readonly speechGapMs: number;
     private readonly maxMs: number;
     private readonly startTimeoutMs: number;
@@ -187,6 +196,8 @@ export class SpeechDetector {
     private judgedFromMs = -1;
     /** A crossing of {@link startLevel} that has not yet lasted {@link minSpeechMs}: its start, -1 = none. */
     private candidateMs = -1;
+    /** The loudest frame of the candidate. */
+    private candidatePeak = 0;
     /** Quiet since the last loud frame of the candidate. */
     private candidateQuietMs = 0;
     /** Sound above {@link endLevel} since the candidate (and then the speech) started, in ms. */
@@ -213,6 +224,7 @@ export class SpeechDetector {
         longSilenceMs = 0,
         longAfterMs = 0,
         minSpeechMs = 0,
+        minLoudSpeechMs = 0,
         speechGapMs = 300,
         maxMs = 12000,
         startTimeoutMs = 0,
@@ -232,6 +244,7 @@ export class SpeechDetector {
         this.longSilenceMs = longSilenceMs;
         this.longAfterMs = longAfterMs;
         this.minSpeechMs = minSpeechMs;
+        this.minLoudSpeechMs = minLoudSpeechMs || minSpeechMs;
         this.speechGapMs = speechGapMs;
         this.maxMs = maxMs;
         this.startTimeoutMs = startTimeoutMs;
@@ -371,12 +384,14 @@ export class SpeechDetector {
                 if (this.candidateMs < 0) {
                     if (level >= this.startLevel) {
                         this.candidateMs = this.elapsedMs - this.frameMs;
+                        this.candidatePeak = level;
                         this.candidateQuietMs = 0;
                         this.voicedMs = this.frameMs;
                         this.longestSoundMs = Math.max(this.longestSoundMs, this.voicedMs);
                     }
                 } else if (level >= this.endLevel) {
                     this.voicedMs += this.frameMs;
+                    this.candidatePeak = Math.max(this.candidatePeak, level);
                     this.candidateQuietMs = 0;
                     this.longestSoundMs = Math.max(this.longestSoundMs, this.voicedMs);
                 } else {
@@ -386,7 +401,8 @@ export class SpeechDetector {
                         this.voicedMs = 0;
                     }
                 }
-                if (this.candidateMs >= 0 && this.voicedMs >= this.minSpeechMs) {
+                const loud = this.candidatePeak >= this.startLevel * LOUD_FACTOR;
+                if (this.candidateMs >= 0 && this.voicedMs >= (loud ? this.minLoudSpeechMs : this.minSpeechMs)) {
                     this.speechSeen = true;
                     this.speechStartMs = this.candidateMs;
                     // A gap inside the candidate already counts towards the end of the utterance.

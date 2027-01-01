@@ -1389,8 +1389,12 @@ under **Timer sound** / **Alarm sound**, or leave it empty to only speak.
 
 **Ring duration (seconds)** decides how long it keeps going: with a value above 0 the sound repeats until
 somebody stops it, and the announcement is spoken once in between. Stopping works by **voice** — "stop",
-"halt", "aufhören" — while something is ringing, that word always wins over everything else; by writing
-`stopRinging`; or from a script. `ringing` tells you whether something is ringing right now.
+"halt", "aufhören", also "timer off" or "thanks" — while something is ringing, that always wins over everything
+else; by writing `stopRinging`; or from a script. `ringing` tells you whether something is ringing right now.
+
+An ESPHome satellite is quiet after its wake word until the request is answered; if that was no stop, the ring goes
+on afterwards. If the device has a stop word of its own or an announcement can be stopped there with a tap, that
+ends the ring, too, without the wake word.
 
 ```js
 sendTo('assistant.0', 'playSound', { sound: 'doorbell.mp3', room: 'Kitchen' });

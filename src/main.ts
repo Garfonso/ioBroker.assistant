@@ -21,6 +21,7 @@ import {
     parseDurationSeconds,
     parseClockTime,
     parseWeekdays,
+    isRingStop,
     isStopCommand,
     dialogCommand,
     mentionsScript,
@@ -76,6 +77,7 @@ import { ConversationStore, type ConversationTurn } from './lib/context';
 import { PendingQuestions, ANY_SOURCE, ASK_TIMEOUT_MS, endsWithQuestion } from './lib/ask';
 import { isLateReply, readTranscribeRequest } from './lib/messages';
 import { PresenceTracker, buildPresencePrompt, parsePresenceRows, type PresenceInfo } from './lib/presence';
+import { repeatSound, RING_PAUSE_MS, ringUntilStopped } from './lib/ring';
 import { describeTargets, findTarget, isBroadcast, parseTargetRows, type TargetGroup } from './lib/targets';
 import { matchRoutine, parseRoutineRows, type Routine } from './lib/routines';
 import { isShowRequest, parsePlaces, parseShowCommand, showLanguage, showReply, type ShowCommand } from './lib/home3d';
@@ -443,6 +445,14 @@ const HELPER_ADAPTERS = new Map<string, 'piAgentInstance' | 'parakeetInstance' |
 
 /** An empty `ask` from the same caller is reported at most this often. */
 const EMPTY_ASK_REPORT_MS = 60_000;
+
+/** A ringing timer or alarm: its sound is repeated until somebody stops it or the time is over. */
+interface RingSession {
+    target: string | null;
+    stopped: boolean;
+    /** The ESPHome satellites it rings on, see `ringOnDevice`. */
+    devices: string[];
+}
 
 /** How long to wait for a device to confirm a write, and how often to look. */
 const ACK_TIMEOUT_MS = 2000;
@@ -869,11 +879,7 @@ class Assistant extends Adapter {
     /** Cached weather context line (see `buildWeatherContext`); `key` = source + language. */
     private weatherCtx: { key: string; ts: number; text: string } | null = null;
     /** Active "ringing" sessions (a timer/alarm looping its sound until stopped or timed out). */
-    private readonly rings: {
-        target: string | null;
-        stopped: boolean;
-        timeout: ReturnType<typeof setTimeout> | null;
-    }[] = [];
+    private readonly rings: RingSession[] = [];
 
     public constructor(options: Partial<AdapterOptions> = {}) {
         super({ ...options, name: 'assistant' });
@@ -3245,6 +3251,8 @@ class Assistant extends Adapter {
      * question is captured without a wake word. Each transport has its own way: ESPHome carries it in the
      * announce request (`start_conversation`), UDP gets a `listen` control message, and a native satellite
      * receives the flag in the announce message.
+     *
+     * `transport` 'other' leaves the ESPHome satellites out: they ring on their own (see {@link ringOnDevice}).
      */
     private async deliverPcm(
         pcm: Buffer,
@@ -3252,6 +3260,7 @@ class Assistant extends Adapter {
         targetId: string | null,
         priority: boolean,
         listen = false,
+        transport: 'all' | 'other' = 'all',
     ): Promise<number> {
         let delivered = 0;
         if (this.silenced(targetId, priority)) {
@@ -3300,7 +3309,7 @@ class Assistant extends Adapter {
             }
         }
         // ── ESPHome satellites: they fetch the clip from the media server by URL ──
-        if (this.esphome && !(targetId && this.nativeSatFrom.has(targetId))) {
+        if (this.esphome && transport === 'all' && !(targetId && this.nativeSatFrom.has(targetId))) {
             const device = targetId ? this.satDeviceById.get(targetId) || targetId : null;
             const allowed = this.esphome
                 .devices()
@@ -3367,16 +3376,9 @@ class Assistant extends Adapter {
         }
     }
 
-    /**
-     * Play an uploaded sound asset (a `sounds/*.mp3|wav|…` file in this instance's file storage) on the
-     * satellites. Jingles bypass Do-Not-Disturb (a timer/alarm the user set should be heard). Returns the
-     * jingle's duration in seconds so the caller can wait before speaking a following announcement.
-     */
-    private async playStoredSound(name: string, targetId: string | null): Promise<number> {
-        const clean = (name || '').trim();
-        if (!clean) {
-            return 0;
-        }
+    /** An uploaded sound asset (a `sounds/*.mp3|wav|…` file in this instance's file storage) as PCM. */
+    private async loadSound(name: string): Promise<{ pcm: Buffer; sampleRate: number }> {
+        const clean = name.trim();
         // The fileSelector may return the name with or without its `sounds/` folder — try both.
         const candidates = clean.includes('/') ? [clean] : [clean, `sounds/${clean}`];
         let data: Buffer | null = null;
@@ -3396,10 +3398,31 @@ class Assistant extends Adapter {
         if (!data || !data.length) {
             throw new Error(`sound "${clean}" not found in ${this.namespace} file storage`);
         }
-        const { pcm, sampleRate } = await this.decodeAudioBufferToPcm(data);
-        const delivered = await this.deliverPcm(pcm, sampleRate, targetId, true);
+        return this.decodeAudioBufferToPcm(data);
+    }
+
+    /**
+     * Play an uploaded sound on the satellites. Jingles bypass Do-Not-Disturb (a timer/alarm the user set should be
+     * heard). Returns the jingle's duration in seconds so the caller can wait before speaking a following announcement.
+     */
+    private async playStoredSound(
+        name: string,
+        targetId: string | null,
+        transport: 'all' | 'other' = 'all',
+    ): Promise<number> {
+        const clean = (name || '').trim();
+        if (!clean) {
+            return 0;
+        }
+        const { pcm, sampleRate } = await this.loadSound(clean);
+        const delivered = await this.deliverPcm(pcm, sampleRate, targetId, true, false, transport);
         this.log.info(`Sound → ${targetId || 'all satellites'} (${delivered} channel(s)): ${clean}`);
         return pcm.length / 2 / sampleRate; // 16-bit mono → bytes/2 samples ÷ rate = seconds
+    }
+
+    /** How long a timer/alarm with this sound rings; 0 = it plays once. */
+    private ringMs(sound: string | undefined): number {
+        return sound ? Math.max(0, this.config.ringSeconds ?? 60) * 1000 : 0;
     }
 
     /**
@@ -3407,8 +3430,8 @@ class Assistant extends Adapter {
      * until stopped by voice ("stop"/"halt"/…) or the ring timeout; otherwise play once + announce.
      */
     private fireEffects(sound: string, announce: boolean, message: string, target: string | null): void {
-        const ringMs = Math.max(0, this.config.ringSeconds ?? 60) * 1000;
-        if (sound && ringMs > 0) {
+        const ringMs = this.ringMs(sound);
+        if (ringMs > 0) {
             this.startRing(sound, message, announce, target, ringMs);
         } else {
             void this.playAndAnnounce(sound, announce, message, target).catch(e =>
@@ -3420,34 +3443,97 @@ class Assistant extends Adapter {
     /**
      * Ring: loop `sound` on `target` until stopped or `maxMs` elapses, announcing `message` once after the
      * first ring. The user silences it by saying a stop word (handled in {@link produceAnswer}), writing
-     * `stopRinging`, or it auto-stops after the timeout.
+     * `stopRinging`, or it auto-stops after the timeout. ESPHome satellites ring on their own
+     * ({@link ringOnDevice}): there a sound must not interrupt the user who wants to stop it.
      */
     private startRing(sound: string, message: string, announce: boolean, target: string | null, maxMs: number): void {
-        const session: { target: string | null; stopped: boolean; timeout: ReturnType<typeof setTimeout> | null } = {
+        const session: RingSession = {
             target,
             stopped: false,
-            timeout: null,
+            devices: this.esphomeTargets(target),
         };
         this.rings.push(session);
         this.setStateAsync('ringing', { val: true, ack: true }).catch(() => {});
         const endAt = Date.now() + maxMs;
-        let announced = false;
-        const tick = async (): Promise<void> => {
-            if (session.stopped) {
-                return;
-            }
-            let dur = 1;
+        const spoken = announce ? message : '';
+        const loops = session.devices.map(device => this.ringOnDevice(session, device, sound, spoken, endAt));
+        if (!session.devices.length || this.hasOtherSatellites(target)) {
+            loops.push(this.ringElsewhere(session, sound, spoken, endAt));
+        }
+        void Promise.all(loops)
+            .catch(async e => {
+                this.log.debug(`ring failed: ${(e as Error).message}`);
+                // No sound (ffmpeg or the file is missing): at least say it
+                if (spoken && !session.stopped) {
+                    await this.announceToSatellites(spoken, target, { priority: true });
+                }
+            })
+            .catch(() => {})
+            .then(() => this.endRing(session));
+    }
+
+    /** The ESPHome satellites a target means (null = all that are connected). */
+    private esphomeTargets(target: string | null): string[] {
+        if (!this.esphome || (target && this.nativeSatFrom.has(target))) {
+            return [];
+        }
+        if (!target) {
+            return this.esphome.devices();
+        }
+        const device = this.satDeviceById.get(target) || target;
+        // One that is just reconnecting counts, too: the ring tries again until it is back
+        return this.voice?.devices().includes(device) ? [] : [device];
+    }
+
+    /** Does a target (null = all) include satellites that are not ESPHome devices? */
+    private hasOtherSatellites(target: string | null): boolean {
+        if (!target) {
+            return this.nativeSatFrom.size > 0 || !!this.voice?.devices().length;
+        }
+        const device = this.satDeviceById.get(target) || target;
+        return this.nativeSatFrom.has(target) || !!this.voice?.devices().includes(device);
+    }
+
+    /** The ring on one ESPHome satellite, see {@link ringUntilStopped}. */
+    private async ringOnDevice(
+        session: RingSession,
+        device: string,
+        sound: string,
+        message: string,
+        endAt: number,
+    ): Promise<void> {
+        const jingle = await this.loadSound(sound);
+        const first = [jingle];
+        if (message) {
             try {
-                dur = (await this.playStoredSound(sound, target)) || 1;
+                first.push(await this.synthesizeAnnouncement(message));
             } catch (e) {
-                this.log.debug(`ring play failed: ${(e as Error).message}`);
-                this.endRing(session);
-                return;
+                this.log.warn(`"${message}" not spoken: ${(e as Error).message}`);
             }
+        }
+        this.log.info(`Ring → ${device}: ${sound}${message ? ` and "${message}"` : ''}`);
+        const stopped = await ringUntilStopped({
+            first,
+            loop: repeatSound(jingle),
+            play: async clip => (await this.esphome?.ring(device, clip.pcm, clip.sampleRate)) ?? 'failed',
+            active: () => !session.stopped && Date.now() < endAt,
+            delay: ms => this.delay(ms),
+        });
+        if (stopped) {
+            this.log.info(`Ring stopped on the satellite ${device} (stop word or tap).`);
+            this.rings.filter(s => s.devices.includes(device)).forEach(s => this.endRing(s));
+        }
+    }
+
+    /** The ring on all satellites that are not ESPHome devices. */
+    private async ringElsewhere(session: RingSession, sound: string, message: string, endAt: number): Promise<void> {
+        let announced = !message;
+        do {
+            const dur = (await this.playStoredSound(sound, session.target, 'other')) || 1;
             if (session.stopped) {
                 return;
             }
-            if (!announced && announce && message) {
+            if (!announced) {
                 announced = true;
                 await this.delay(Math.min(dur * 1000 + 150, 6000)); // let the jingle finish, then speak once
                 if (session.stopped) {
@@ -3455,28 +3541,28 @@ class Assistant extends Adapter {
                 }
                 // Priority like the jingle above: a timer the user set themselves is not an unsolicited
                 // announcement, and hearing the gong followed by silence would be worse than either.
-                await this.announceToSatellites(message, target, { priority: true }).catch(() => {});
+                const { pcm, sampleRate } = await this.synthesizeAnnouncement(message);
+                await this.deliverPcm(pcm, sampleRate, session.target, true, false, 'other');
             }
             if (session.stopped) {
                 return;
             }
-            if (Date.now() >= endAt) {
-                this.endRing(session);
-                return;
-            }
-            session.timeout = setTimeout(() => void tick(), Math.max(300, Math.round(dur * 1000) + 700));
-        };
-        void tick();
+            await this.delay(Math.max(300, Math.round(dur * 1000) + RING_PAUSE_MS));
+        } while (!session.stopped && Date.now() < endAt);
+    }
+
+    private async synthesizeAnnouncement(text: string): Promise<{ pcm: Buffer; sampleRate: number }> {
+        const engine = await this.buildTtsEngine();
+        return engine.synthesize(text, this.config.voiceLanguage || this.language || '');
     }
 
     /** Remove a ring session and clear the "ringing" state when the last one ends. */
-    private endRing(session: { stopped: boolean; timeout: ReturnType<typeof setTimeout> | null }): void {
-        session.stopped = true;
-        if (session.timeout) {
-            clearTimeout(session.timeout);
-            session.timeout = null;
+    private endRing(session: RingSession): void {
+        if (!session.stopped) {
+            session.stopped = true;
+            session.devices.forEach(d => void this.esphome?.silenceRing(d).catch(() => {}));
         }
-        const i = this.rings.indexOf(session as (typeof this.rings)[number]);
+        const i = this.rings.indexOf(session);
         if (i >= 0) {
             this.rings.splice(i, 1);
         }
@@ -5868,7 +5954,7 @@ class Assistant extends Adapter {
         }
         // A ringing timer/alarm is silenced by a stop word ("stop"/"halt"/"aufhören"/…) — checked first so
         // it always wins over the normal pipeline while something is ringing.
-        if (this.rings.length && isStopCommand(question)) {
+        if (this.rings.length && isRingStop(question)) {
             const n = this.stopRinging();
             this.log.info(`Ring stopped by voice (${n} session(s)).`);
             this.journal?.note({ tier: 'stop' });
@@ -7890,7 +7976,9 @@ class Assistant extends Adapter {
             now: () => Date.now(),
             log: this.log,
             onFire: t => {
-                this.mirrorTimer(t, 'finished');
+                // 'finished' makes the satellite ring with its own sound, and then the wake word or the stop word only
+                // stops that one. When the assistant rings there, the device must not ring as well.
+                this.mirrorTimer(t, this.ringMs(this.config.timerSound) ? 'cancelled' : 'finished');
                 this.onTimerFired(t);
             },
             onChange: list => {

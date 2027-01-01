@@ -555,6 +555,8 @@ function fakeDevice({
     autoWake = true,
     // longer streams than this are a server that never stops the microphone
     maxStreamMs = 10000,
+    // how long an announcement plays; 0 = its end is reported as soon as it is downloaded
+    announceMs = 0,
 }) {
     const state = {
         events: [],
@@ -617,6 +619,14 @@ function fakeDevice({
             m.setFlags(flags);
             m.setWakeWordPhrase(phrase);
             send(m);
+        };
+        /** The announcement playing now ends: at its end, or cut off by the stop word, a tap or another clip. */
+        state.endAnnounce = () => {
+            if (state.playing) {
+                clearTimeout(state.playing);
+                state.playing = null;
+                send(new pb.VoiceAssistantAnnounceFinished()); // success = false: no firmware is consistent here
+            }
         };
         /** Somebody speaks into the open microphone now. */
         state.speak = (ms = 600) => {
@@ -1102,6 +1112,16 @@ function fakeDevice({
                     text: message.getText(),
                     startConversation: message.getStartConversation(),
                 });
+                if (announceMs) {
+                    // Like linux-voice-assistant-cpp: an announcement ends the recording and the clip before it
+                    if (pump) {
+                        stop('announcement');
+                        state.sendStop();
+                    }
+                    state.endAnnounce();
+                    state.playing = setTimeout(state.endAnnounce, announceMs);
+                    return;
+                }
                 void fetch(message.getMediaId())
                     .then(r => {
                         state.fetched.push(r);
@@ -2854,4 +2874,101 @@ test('replies go out as FLAC at the rate the media player asks for, and ids are 
         seen.info.some(m => /spoken replies as FLAC 48000 Hz/.test(m)),
         `the log says which format: ${seen.info.join(' | ')}`,
     );
+});
+
+test('ring: a clip waits for its end, and for a request the wake word opens', async t => {
+    const heard = [];
+    let answered;
+    const { device, satellites, name } = await connectedSatellite(
+        t,
+        { autoWake: false, announceMs: 1500 },
+        {
+            stt: { transcribe: async () => 'Halt!' },
+            answer: async q => {
+                heard.push(q);
+                await new Promise(resolve => (answered = resolve));
+                return '';
+            },
+        },
+    );
+    const clip = Buffer.alloc(16000 * 2 * 1.5); // 1.5 s, like the device plays it
+
+    assert.equal(await satellites.ring(name, clip, 16000), 'played');
+    assert.equal(await satellites.ring('elsewhere', clip, 16000), 'failed');
+
+    // The wake word cuts the clip off and opens the microphone: no stop yet, and no clip until it is answered.
+    const cut = satellites.ring(name, clip, 16000);
+    await waitFor(() => device.announces.length === 2, 'the second clip');
+    await sleep(500);
+    device.endAnnounce();
+    device.startPipeline('okay_nabu', true);
+    await waitFor(() => device.position() > 900 && device.position() < 2000, 'the end of the chirp');
+    device.speak(180);
+    assert.equal(await cut, 'busy');
+    assert.equal(device.announces.length, 2, 'nothing plays into the recording');
+    await waitFor(() => heard.length === 1, 'the request');
+    assert.equal(await satellites.ring(name, clip, 16000), 'busy', 'nor while it is answered');
+    assert.notEqual(device.stoppedBy, 'announcement');
+    answered();
+
+    // The stop word on the device (or a tap): cut off, and nobody says anything.
+    await sleep(300);
+    const stopped = satellites.ring(name, clip, 16000);
+    await waitFor(() => device.announces.length === 3, 'the third clip');
+    await sleep(500);
+    device.endAnnounce();
+    assert.equal(await stopped, 'stopped');
+});
+
+test('ring: another announcement or a clip that cannot be played is not taken for a stop', async t => {
+    const { device, satellites, name } = await connectedSatellite(t, { autoWake: false, announceMs: 1500 });
+    const clip = Buffer.alloc(16000 * 2 * 1.5);
+
+    const replaced = satellites.ring(name, clip, 16000);
+    await waitFor(() => device.announces.length === 1, 'the clip');
+    await sleep(400);
+    await satellites.announce(name, clip, 16000);
+    assert.equal(await replaced, 'busy');
+    assert.equal(await satellites.ring(name, clip, 16000), 'busy', 'the announcement plays to its end');
+    await sleep(1600);
+    assert.equal(await satellites.ring(name, clip, 16000), 'busy', 'and a moment longer, for a follow-up microphone');
+    await sleep(1500);
+
+    const failed = satellites.ring(name, clip, 16000);
+    await waitFor(() => device.announces.length === 3, 'the next clip');
+    device.endAnnounce(); // at once: nobody is that fast
+    assert.equal(await failed, 'failed');
+
+    // Stopped in the chat: the clip playing is replaced by silence.
+    const silenced = satellites.ring(name, clip, 16000);
+    await waitFor(() => device.announces.length === 4, 'the last clip');
+    await satellites.silenceRing(name);
+    assert.equal(await silenced, 'busy');
+    await waitFor(() => device.announces.length === 5, 'the silence');
+});
+
+test('a short loud word is speech, also below minSpeechMs', () => {
+    // ThirdReality speaker 2027-01-01: "Halt!" after the wake word, RMS per 20 ms from 0.8 s on. Dropped as a click.
+    const halt = [840, 1845, 2065, 1793, 1286, 1134, 829, 611, 284];
+    const run = levels => {
+        const detector = new SpeechDetector({
+            skipMs: 600,
+            adaptive: true,
+            silenceMs: 900,
+            minSpeechMs: 200,
+            minLoudSpeechMs: 120,
+        });
+        let verdict = null;
+        for (const [level, frames] of [[CHIRP_RMS, 15], [6, 8], ...levels, [6, 40]]) {
+            for (let i = 0; i < frames; i++) {
+                verdict ||= detector.push(frameAt(level));
+            }
+        }
+        return { verdict, detector };
+    };
+    const word = run([[1400, 1], [1950, 1], [1200, 1], [900, 1], [600, 1], [284, 1]]); // the same in 30 ms frames
+    assert.equal(word.detector.sawSpeech, true, `${halt.length * 20} ms of a clear voice`);
+    assert.equal(word.verdict, 'speech-end');
+    assert.equal(run([[2000, 3]]).detector.sawSpeech, false, 'a loud click of 90 ms is none');
+    assert.equal(run([[300, 5]]).detector.sawSpeech, false, 'nor is 150 ms of something just above the gate');
 });
