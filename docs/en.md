@@ -452,6 +452,10 @@ cloud call:
 - **Switching and setting** — "turn the living-room light off", "set the blinds to 30 %", "make the
   kitchen warm white". Several commands in one sentence work too ("switch the light on and the blind to
   30 %"), including one verb for several devices ("switch the light and the lamp on").
+- **In the room you are in** — a satellite with a **room** in the settings knows which light you mean: "light on",
+  "set the light to 30 %", "is the light on?". Anything that names another place or an unknown thing ("the light on
+  the stairs") goes to the LLM, which is told the room as well. The room can be its name or the id
+  (`enum.rooms.kitchen`).
 - **Status** — "is the kitchen light on?", "how warm is it in the bedroom?"
 - **Aggregates** — "which windows are open?" checks every window, optionally in one room.
 - **By category, without naming a device** — "how is the air in here?", "how warm is it everywhere?",

@@ -61,6 +61,7 @@ const ask_1 = require("./lib/ask");
 const messages_1 = require("./lib/messages");
 const presence_1 = require("./lib/presence");
 const targets_1 = require("./lib/targets");
+const rooms_1 = require("./lib/rooms");
 const routines_1 = require("./lib/routines");
 const home3d_1 = require("./lib/home3d");
 const standards_1 = require("./lib/standards");
@@ -373,6 +374,15 @@ function languageLabel(lang) {
 }
 /** Names per request to the model when translating all device names: its answer must stay short enough to be whole. */
 const NAME_BATCH = 40;
+// TEST BUILD ONLY, not for a pull request: the device list of https://github.com/ioBroker/mcp-package/pull/62
+// (aliases whose states lie directly below the device are listed once, with their room) until it is released.
+try {
+    const mcpDevices = require(path.join(path.dirname(require.resolve('@iobroker/mcp-server')), 'devices.js'));
+    mcpDevices.getAiFriendlyStructure = require('./lib/mcpDevicesTest.js').getAiFriendlyStructure;
+}
+catch (e) {
+    console.error(`Device list of the test build not used: ${e.message}`);
+}
 class Assistant extends adapter_core_1.Adapter {
     /** Cloud LLM; `null` with provider "none" (local tiers only) or before `onReady` finished. */
     agent = null;
@@ -5155,9 +5165,11 @@ class Assistant extends adapter_core_1.Adapter {
         const lengthHint = this.spokenLengthHint();
         const genderLine = this.replyGenderHint();
         // The pictures themselves go along; only a video needs a word, the model gets nothing of it
+        const room = freeTalk ? '' : await this.buildRoomContext();
         const questionForLlm = [
             time,
             weather,
+            room,
             question,
             (0, media_1.attachmentNote)(0, !!video),
             this.replyLanguageHint(question),
@@ -5188,6 +5200,7 @@ class Assistant extends adapter_core_1.Adapter {
                 devices: deviceLines,
                 time,
                 weather: weather || undefined,
+                room: room || undefined,
                 images: images.length || undefined,
                 video: video ? (0, media_1.videoLocation)(video) : undefined,
             },
@@ -5244,6 +5257,7 @@ class Assistant extends adapter_core_1.Adapter {
             this.buildTimeContext(),
             weather,
             freeTalk ? '' : this.buildPresenceContext(),
+            freeTalk ? '' : await this.buildRoomContext(),
             question,
             (0, media_1.attachmentNote)(images.length, !!video),
             this.replyLanguageHint(question),
@@ -5306,7 +5320,9 @@ class Assistant extends adapter_core_1.Adapter {
         const name = this.localLlmName();
         // The local model has no tools: without these lines it would invent the weather and guess who is
         // at home.
-        const facts = [weather, this.buildPresenceContext()].filter(Boolean).join('\n\n');
+        const facts = [weather, this.buildPresenceContext(), await this.buildRoomContext()]
+            .filter(Boolean)
+            .join('\n\n');
         const prompt = facts ? `${facts}\n\n${question}` : question;
         const busy = this.localLlm.running;
         const data = { model: name, timeoutMs, system: this.localLlm.systemPrompt(), prompt };
@@ -5871,6 +5887,26 @@ class Assistant extends adapter_core_1.Adapter {
         });
     }
     /**
+     * The name of the room in which the satellite of the current request stands, '' when it came from no satellite or
+     * the satellite has no room. The setting holds a name ("Bad Oben") or the id of a room (`enum.rooms.bad_oben`, what
+     * the adapter assistant-satellite sends).
+     *
+     * @param language language of the name; default the voice language
+     */
+    async satelliteRoomName(language) {
+        const room = (this.requestOrigin.getStore()?.room || '').trim();
+        if (!room.startsWith('enum.rooms.')) {
+            return room;
+        }
+        const lang = (language || this.config.voiceLanguage || this.language || 'en');
+        const obj = await this.getForeignObjectAsync(room).catch(() => null);
+        return this.objectName(obj, room, lang);
+    }
+    /** The room of the satellite as one line for the user turn of a model, '' without one (see {@link buildRoomPrompt}). */
+    async buildRoomContext() {
+        return (0, rooms_1.buildRoomPrompt)(await this.satelliteRoomName(), String(this.config.voiceLanguage || this.language || 'en'));
+    }
+    /**
      * Run the rule-based NLU; returns a response string if it produced executable intents, else null.
      * A combined command ("Schalte A an und setze B auf 30 %", "Schalte A und B an") yields several
      * intents: they are all checked up front and only then executed in order, so an utterance is never
@@ -5888,10 +5924,11 @@ class Assistant extends adapter_core_1.Adapter {
         const { language: names, model, others } = this.smartT2c ? this.roomsOnlyModel() : await this.namedModels();
         const { rooms, devices } = model;
         const aliases = [...this.getNluAliases(names), ...(0, deviceNames_1.otherLanguageAliases)(model, others)];
+        const here = (0, rooms_1.matchRoom)(await this.satelliteRoomName(names), rooms);
         const intents = new nlu_1.Nlu(rooms, devices, aliases, {
             weather: !!(this.config.weatherInstance || '').trim(),
             rainSensor: !!(this.config.rainSensor || '').trim(),
-        }).parseAll(question);
+        }, here).parseAll(question);
         // With smart-text2command the rules keep only timers, alarms, time, weather and volume. A device command goes
         // to it as a whole, also as a part of a combined one (half of it here and the rest there would be guesswork).
         if (this.smartT2c && intents.some(i => !ASSISTANT_ACTIONS.has(i.action))) {
@@ -5916,6 +5953,7 @@ class Assistant extends adapter_core_1.Adapter {
             data: {
                 devices: devices.length,
                 rooms,
+                here: here || undefined,
                 aliases: aliases.length ? aliases : undefined,
                 intents: intents.map((intent, i) => ({ ...intent, blockedBecause: blockers[i] || undefined })),
             },

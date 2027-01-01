@@ -79,6 +79,7 @@ import { PendingQuestions, ANY_SOURCE, ASK_TIMEOUT_MS, endsWithQuestion } from '
 import { isLateReply, readTranscribeRequest } from './lib/messages';
 import { PresenceTracker, buildPresencePrompt, parsePresenceRows, type PresenceInfo } from './lib/presence';
 import { describeTargets, findTarget, isBroadcast, parseTargetRows, type TargetGroup } from './lib/targets';
+import { buildRoomPrompt, matchRoom } from './lib/rooms';
 import { fillStates, matchRoutine, parseRoutineRows, type Routine } from './lib/routines';
 import { isShowRequest, parsePlaces, parseShowCommand, showLanguage, showReply, type ShowCommand } from './lib/home3d';
 import {
@@ -683,6 +684,15 @@ interface DeviceListEntry {
     room: string;
     stateIds: string[];
     writableStateIds: string[];
+}
+
+// TEST BUILD ONLY, not for a pull request: the device list of https://github.com/ioBroker/mcp-package/pull/62
+// (aliases whose states lie directly below the device are listed once, with their room) until it is released.
+try {
+    const mcpDevices = require(path.join(path.dirname(require.resolve('@iobroker/mcp-server')), 'devices.js'));
+    mcpDevices.getAiFriendlyStructure = require('./lib/mcpDevicesTest.js').getAiFriendlyStructure;
+} catch (e) {
+    console.error(`Device list of the test build not used: ${(e as Error).message}`);
 }
 
 class Assistant extends Adapter {
@@ -6037,9 +6047,11 @@ class Assistant extends Adapter {
         const lengthHint = this.spokenLengthHint();
         const genderLine = this.replyGenderHint();
         // The pictures themselves go along; only a video needs a word, the model gets nothing of it
+        const room = freeTalk ? '' : await this.buildRoomContext();
         const questionForLlm = [
             time,
             weather,
+            room,
             question,
             attachmentNote(0, !!video),
             this.replyLanguageHint(question),
@@ -6070,6 +6082,7 @@ class Assistant extends Adapter {
                 devices: deviceLines,
                 time,
                 weather: weather || undefined,
+                room: room || undefined,
                 images: images.length || undefined,
                 video: video ? videoLocation(video) : undefined,
             },
@@ -6138,6 +6151,7 @@ class Assistant extends Adapter {
             this.buildTimeContext(),
             weather,
             freeTalk ? '' : this.buildPresenceContext(),
+            freeTalk ? '' : await this.buildRoomContext(),
             question,
             attachmentNote(images.length, !!video),
             this.replyLanguageHint(question),
@@ -6203,7 +6217,9 @@ class Assistant extends Adapter {
         const name = this.localLlmName();
         // The local model has no tools: without these lines it would invent the weather and guess who is
         // at home.
-        const facts = [weather, this.buildPresenceContext()].filter(Boolean).join('\n\n');
+        const facts = [weather, this.buildPresenceContext(), await this.buildRoomContext()]
+            .filter(Boolean)
+            .join('\n\n');
         const prompt = facts ? `${facts}\n\n${question}` : question;
         const busy = this.localLlm.running;
         const data = { model: name, timeoutMs, system: this.localLlm.systemPrompt(), prompt };
@@ -6812,6 +6828,31 @@ class Assistant extends Adapter {
     }
 
     /**
+     * The name of the room in which the satellite of the current request stands, '' when it came from no satellite or
+     * the satellite has no room. The setting holds a name ("Bad Oben") or the id of a room (`enum.rooms.bad_oben`, what
+     * the adapter assistant-satellite sends).
+     *
+     * @param language language of the name; default the voice language
+     */
+    private async satelliteRoomName(language?: string): Promise<string> {
+        const room = (this.requestOrigin.getStore()?.room || '').trim();
+        if (!room.startsWith('enum.rooms.')) {
+            return room;
+        }
+        const lang = (language || this.config.voiceLanguage || this.language || 'en') as ioBroker.Languages;
+        const obj = await this.getForeignObjectAsync(room).catch(() => null);
+        return this.objectName(obj, room, lang);
+    }
+
+    /** The room of the satellite as one line for the user turn of a model, '' without one (see {@link buildRoomPrompt}). */
+    private async buildRoomContext(): Promise<string> {
+        return buildRoomPrompt(
+            await this.satelliteRoomName(),
+            String(this.config.voiceLanguage || this.language || 'en'),
+        );
+    }
+
+    /**
      * Run the rule-based NLU; returns a response string if it produced executable intents, else null.
      * A combined command ("Schalte A an und setze B auf 30 %", "Schalte A und B an") yields several
      * intents: they are all checked up front and only then executed in order, so an utterance is never
@@ -6829,10 +6870,17 @@ class Assistant extends Adapter {
         const { language: names, model, others } = this.smartT2c ? this.roomsOnlyModel() : await this.namedModels();
         const { rooms, devices } = model;
         const aliases = [...this.getNluAliases(names), ...otherLanguageAliases(model, others)];
-        const intents = new Nlu(rooms, devices, aliases, {
-            weather: !!(this.config.weatherInstance || '').trim(),
-            rainSensor: !!(this.config.rainSensor || '').trim(),
-        }).parseAll(question);
+        const here = matchRoom(await this.satelliteRoomName(names), rooms);
+        const intents = new Nlu(
+            rooms,
+            devices,
+            aliases,
+            {
+                weather: !!(this.config.weatherInstance || '').trim(),
+                rainSensor: !!(this.config.rainSensor || '').trim(),
+            },
+            here,
+        ).parseAll(question);
         // With smart-text2command the rules keep only timers, alarms, time, weather and volume. A device command goes
         // to it as a whole, also as a part of a combined one (half of it here and the rest there would be guesswork).
         if (this.smartT2c && intents.some(i => !ASSISTANT_ACTIONS.has(i.action))) {
@@ -6857,6 +6905,7 @@ class Assistant extends Adapter {
             data: {
                 devices: devices.length,
                 rooms,
+                here: here || undefined,
                 aliases: aliases.length ? aliases : undefined,
                 intents: intents.map((intent, i) => ({ ...intent, blockedBecause: blockers[i] || undefined })),
             },

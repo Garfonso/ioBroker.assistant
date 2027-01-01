@@ -150,6 +150,12 @@ const COLORS = {
 };
 /** Device types that accept a color. */
 const COLOR_TYPES = new Set(['rgb', 'rgbSingle', 'rgbwSingle', 'hue', 'cie', 'ct']);
+/** type-detector types that are a lamp: what "the light" can mean in the room of a satellite. */
+const LIGHT_TYPES = new Set(['light', 'dimmer', 'rgb', 'rgbSingle', 'rgbwSingle', 'hue', 'cie', 'ct']);
+/** Words (de/en/ru, stemmed) for a lamp without saying which one. */
+const LIGHT_WORDS = ['licht', 'lampe', 'beleuchtung', 'light', 'lamp', 'свет', 'лампа'];
+/** Words that point at the room of the speaker and add nothing else to a command. */
+const HERE_WORDS = new Set(['hier', 'here', 'здесь', 'тут']);
 /** type-detector types that count as "windows" for the "which windows are open" aggregate query. */
 const WINDOW_TYPES = new Set(['window', 'windowTilt']);
 /** Words (de/en/ru, stemmed) that name a window. */
@@ -1118,6 +1124,10 @@ function wordInText(word, text) {
         return text.includes(stem);
     }
 }
+/** A word in one of its forms ("Licht", "Lichter"), but not a longer word that starts with it ("Lichterkette"). */
+function sameWord(word, token) {
+    return wordInText(word, token) && token.length - word.length <= 2;
+}
 const CYRILLIC_RE = /[Ѐ-ӿ]/u;
 /** A normalized name in Latin letters only (umlauts are already ae/oe/ue). */
 const LATIN_NAME_RE = /^[a-z0-9\s'-]+$/;
@@ -1237,6 +1247,10 @@ function splitCommands(text) {
         .map(s => s.trim())
         .filter(Boolean);
 }
+/** The object a state lies in: what two entries of one device have in common. */
+function parentOf(stateId) {
+    return stateId.slice(0, Math.max(0, stateId.lastIndexOf('.')));
+}
 /** True when a segment states no action at all ("… und die Lampe") and may inherit its sibling's. */
 function isBare(f) {
     return !f.action && f.level === null && !f.color && !f.isQuery;
@@ -1247,7 +1261,10 @@ class Nlu {
     /** Synonym dictionary as normalized [from, to] pairs, applied to the input before matching. */
     aliases;
     opts;
-    constructor(rooms, devices, aliases = [], opts = {}) {
+    /** Room of the satellite that heard the request: where "the light" is when no room is named. '' = unknown. */
+    here;
+    constructor(rooms, devices, aliases = [], opts = {}, here = '') {
+        this.here = here;
         this.rooms = rooms.filter(Boolean);
         this.devices = devices;
         this.opts = opts;
@@ -1383,14 +1400,19 @@ class Nlu {
         if (windowsQuery) {
             return windowsQuery;
         }
-        const roomName = this.findRoom(p.joined);
-        const device = this.findDevice(p.joined, roomName);
+        let roomName = this.findRoom(p.joined);
+        let device = this.findDevice(p.joined, roomName);
         if (!device) {
             // No device named — so "lauter" is meant for the speaker that heard it, "wie wird das Wetter" goes to
             // the weather adapter, and a question may still be about a kind of measurement. A named device
             // always wins: "Fernseher lauter" is about the TV.
             const features = this.extractFeatures(p);
-            return this.parseVolume(p) ?? this.parseWeatherQuery(p, features) ?? this.parseCategoryQuery(p, features);
+            const general = this.parseVolume(p) ?? this.parseWeatherQuery(p, features) ?? this.parseCategoryQuery(p, features);
+            device = general || roomName ? null : this.findDeviceHere(p);
+            if (!device) {
+                return general;
+            }
+            roomName = device.room;
         }
         let features = this.extractFeatures(p);
         if (inherited && this.namesOnly(p, device, roomName)) {
@@ -1918,6 +1940,52 @@ class Nlu {
             }
         }
         return null;
+    }
+    /**
+     * The device a command means in the room of the satellite when it names neither a room nor a complete device name:
+     * "Licht an" in the upper bathroom is "Licht Bad Oben", also "the light" when the only lamp there is called
+     * "Ceiling". The rest of a name has to be the room itself, and the command must not say anything else ("the light
+     * on the stairs"): then it is about another place, and the LLM decides. So it does between several devices. Only the
+     * kind of the room may be said: "Licht im Bad" means the upper bathroom when it is said there.
+     */
+    findDeviceHere(p) {
+        if (!this.here) {
+            return null;
+        }
+        const roomWords = this.roomWords(this.here);
+        const roomKind = roomWordGroups(normalize(this.here)).flat();
+        const text = spelledNumbersToDigits(p.joined).replace(PERCENT_RE, ' ');
+        const rest = text
+            .split(/\s+/)
+            .filter(t => t &&
+            !HERE_WORDS.has(t) &&
+            !NEUTRAL_VERBS.has(t) &&
+            !TURN_ON.has(t) &&
+            !TURN_OFF.has(t) &&
+            !QUERY_WORDS.has(t) &&
+            !ON_OFF_QUERY_WORDS.includes(t) &&
+            !roomKind.includes(t) &&
+            !Object.keys(COLORS).some(c => wordInText(c, t)));
+        if (!rest.length) {
+            return null;
+        }
+        const inRoom = this.devices.filter(d => d.room === this.here);
+        const named = inRoom.filter(d => {
+            const own = normalize(d.name)
+                .split(/\s+/)
+                .filter(w => w.length >= 3 && !roomWords.includes(w));
+            return own.every(w => rest.some(t => sameWord(w, t))) && rest.every(t => own.some(w => sameWord(w, t)));
+        });
+        const found = named.length
+            ? named
+            : rest.every(t => LIGHT_WORDS.some(w => sameWord(w, t)))
+                ? inRoom.filter(d => LIGHT_TYPES.has(d.type))
+                : [];
+        // One lamp can be in the list several times (as a color and as a hue lamp): the entry with the most controls
+        const parents = new Set(found.map(d => parentOf(Object.values(d.controls)[0] ?? '')));
+        return parents.size === 1
+            ? found.reduce((a, b) => (Object.keys(b.controls).length > Object.keys(a.controls).length ? b : a))
+            : null;
     }
     findAction(tokens) {
         for (const t of tokens) {

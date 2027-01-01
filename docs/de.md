@@ -467,6 +467,10 @@ Cloud-Aufruf kosten:
 - **Schalten und stellen** — „schalte das Wohnzimmerlicht aus", „stell die Rollos auf 30 %", „mach die
   Küche warmweiß". Mehrere Befehle in einem Satz gehen auch („Licht an und Rollo auf 30 %"), ebenso ein
   Verb für mehrere Geräte („schalte das Licht und die Lampe an").
+- **Im Raum, in dem du bist** — ein Satellit, für den in den Einstellungen ein **Raum** steht, weiß, welches Licht
+  gemeint ist: „Licht an", „Licht auf 30 %", „ist das Licht an?". Nennt der Satz einen anderen Ort oder etwas
+  Unbekanntes („das Licht an der Treppe"), geht er ans LLM, das den Raum ebenfalls erfährt. Der Raum kann sein Name
+  oder die ID sein (`enum.rooms.kueche`).
 - **Status** — „ist das Küchenlicht an?", „wie warm ist es im Schlafzimmer?"
 - **Aggregate** — „welche Fenster sind offen?" prüft alle Fenster, optional in einem Raum.
 - **Nach Kategorie, ohne ein Gerät zu nennen** — „wie ist die Luft hier?", „wie warm ist es überall?",
