@@ -1258,6 +1258,24 @@ export function normalize(s: string): string {
 }
 
 const STRIP = /[.,!?;:()[\]]/g;
+
+/** What else silences a ring, as the whole sentence: "aus", "Wecker aus", "mach den Timer aus", "ok, danke". */
+const RING_OFF_RE =
+    /^(?:(?:mach|schalt|stell)e?\s+)?(?:(?:den|das|the|turn off|switch off|выключи)\s+)*(?:timer|wecker|alarm|таймер|будильник)?\s*(?:aus|ab|weg|off|ausmachen|ausschalten)?$/u;
+const RING_THANKS_RE = /^(?:(?:ok|okay|ja|yes|да|danke|thanks|thank you|спасибо|хорошо)\s*)+$/u;
+
+/**
+ * True if the text silences a ringing timer/alarm: a stop word, or a short sentence that can only mean the ring while
+ * one is heard. "Licht aus" is not one: it names a device.
+ */
+export function isRingStop(text: string): boolean {
+    const words = normalize(text)
+        .replace(STRIP, ' ')
+        .replace(/(?<![\p{L}])(?:bitte|please|jetzt|now|пожалуйста)(?![\p{L}])/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return !!words && (isStopCommand(words) || RING_OFF_RE.test(words) || RING_THANKS_RE.test(words));
+}
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The start of a word its inflected forms share: longer words drop more trailing characters. */
