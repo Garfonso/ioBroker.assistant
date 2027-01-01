@@ -376,9 +376,14 @@ function languageLabel(lang) {
 const NAME_BATCH = 40;
 // TEST BUILD ONLY, not for a pull request: the device list of https://github.com/ioBroker/mcp-package/pull/62
 // (aliases whose states lie directly below the device are listed once, with their room) until it is released.
+// Loaded as if it lay next to the original, which finds its own type-detector there.
 try {
-    const mcpDevices = require(path.join(path.dirname(require.resolve('@iobroker/mcp-server')), 'devices.js'));
-    mcpDevices.getAiFriendlyStructure = require('./lib/mcpDevicesTest.js').getAiFriendlyStructure;
+    const dir = path.dirname(require.resolve('@iobroker/mcp-server'));
+    const NodeModule = require('node:module');
+    const patched = new NodeModule(path.join(dir, 'mcpDevicesTest.js'));
+    patched.paths = NodeModule._nodeModulePaths(dir);
+    patched._compile(require('node:fs').readFileSync(path.join(__dirname, 'lib', 'mcpDevicesTest.js'), 'utf8'), path.join(dir, 'mcpDevicesTest.js'));
+    require(path.join(dir, 'devices.js')).getAiFriendlyStructure = patched.exports.getAiFriendlyStructure;
 }
 catch (e) {
     console.error(`Device list of the test build not used: ${e.message}`);
