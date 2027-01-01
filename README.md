@@ -239,6 +239,7 @@ train it twice.
 -->
 ### **WORK IN PROGRESS**
 * (@Garfonso) A question about a door or window contact is answered with "open" or "closed" instead of "on" or "off"
+* (@Garfonso) The room of a satellite is used: "light on" switches the light in this room, and the LLM knows the room too
 
 ### 1.24.0 (2026-12-27)
 * (@GermanBluefox) The passwords and encryption keys of the ESPHome satellites are stored encrypted (needs js-controller 7.0.7)
