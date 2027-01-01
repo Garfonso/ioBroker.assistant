@@ -2972,3 +2972,51 @@ test('a short loud word is speech, also below minSpeechMs', () => {
     assert.equal(run([[2000, 3]]).detector.sawSpeech, false, 'a loud click of 90 ms is none');
     assert.equal(run([[300, 5]]).detector.sawSpeech, false, 'nor is 150 ms of something just above the gate');
 });
+
+test('the stop word of the device ends the recording: it is a request all the same', async t => {
+    // ThirdReality speaker 2027-01-01: "Alexa … stop" only made the device drop the recording, the music played on.
+    const heard = [];
+    let words = 'Stopp.';
+    const { device, satellites, name } = await connectedSatellite(
+        t,
+        { autoWake: false, announceMs: 1500 },
+        {
+            stt: { transcribe: async () => words },
+            answer: async (text, origin) => {
+                heard.push([text, origin.wakeWord]);
+                return '';
+            },
+        },
+    );
+    const record = async speakMs => {
+        device.startPipeline('okay_nabu', true);
+        await waitFor(() => device.position() > 900 && device.position() < 2000, 'the end of the chirp');
+        if (speakMs) {
+            device.speak(speakMs);
+            await sleep(40);
+        }
+        device.sendStop();
+        await sleep(150);
+    };
+    await record(300);
+    assert.deepEqual(heard, [['Stopp.', 'okay_nabu']]);
+
+    words = 'Mach das Licht';
+    await record(300);
+    assert.equal(heard.length, 1, 'only a stop word is taken from half a recording');
+    words = 'Stopp.';
+    await record(0);
+    assert.equal(heard.length, 1, 'a tap: nobody said anything');
+
+    // While a timer rings it ends the ring, whatever it was.
+    const clip = Buffer.alloc(16000 * 2 * 1.5);
+    const cut = satellites.ring(name, clip, 16000);
+    await waitFor(() => device.announces.length === 1, 'the clip');
+    await sleep(500);
+    device.endAnnounce();
+    await record(300);
+    assert.equal(await cut, 'busy');
+    assert.equal(await satellites.ring(name, clip, 16000), 'stopped');
+    assert.equal(heard.length, 1);
+    assert.equal(await satellites.ring(name, clip, 16000), 'played', 'the next timer rings');
+});

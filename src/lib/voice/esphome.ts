@@ -62,6 +62,7 @@ import type { SatelliteState } from './protocol';
 import { confirmationTone } from './tone';
 import type { WakeWordPurpose } from './wakeWordLanguage';
 import { afterWakePhrase } from './wakeCheck';
+import { isStopCommand } from '../nlu';
 
 /** `VoiceAssistantEvent` (api.proto) — the subset we emit. */
 const EVENT = {
@@ -246,6 +247,10 @@ const PLAYBACK_GRACE_MS = 3000;
 const REPLACED_CLIP_MS = 1000;
 /** After a ring was cut off: how long to wait for the request a wake word opens (a stop word or a tap opens none). */
 const RING_WAKE_MS = 700;
+/** A ring counts as going on this long after it last asked for the satellite. */
+const RING_ACTIVE_MS = 3000;
+/** Silence added to a recording the device cut off in the middle of a word, for the recognition. */
+const CUT_TAIL_MS = 500;
 /** Quiet after a reply before a ring goes on, so the microphone of a follow-up question can open. */
 const RING_RESUME_MS = 1500;
 
@@ -893,6 +898,9 @@ class EsphomeConnection {
     private replacedAt = 0;
     /** When the last clip that was no ring ended. */
     private spokeAt = 0;
+    /** When a ring last wanted to play here, and when the device ended a conversation during one. */
+    private ringAskedAt = 0;
+    private ringStoppedAt = 0;
     private readonly password: string;
     /** The configured encryption key ('' = plain text) and, once checked in {@link start}, its bytes. */
     private readonly encryptionKey: string;
@@ -1477,6 +1485,15 @@ class EsphomeConnection {
     private async answerButton(yes: boolean, run: number): Promise<void> {
         const text = yesNoWord(this.speechLanguage(), yes);
         this.opts.log.info(`ESPHome ${this.deviceName}: answered "${text}" with the button`);
+        await this.answerAside(text, run, { button: yes ? 'yes' : 'no' });
+    }
+
+    /** Answer something that did not come from a recording of this run: the device is idle, so the reply is announced. */
+    private async answerAside(
+        text: string,
+        run: number,
+        origin: Partial<Parameters<EsphomeSatellitesOptions['answer']>[1]>,
+    ): Promise<void> {
         this.status('processing');
         try {
             const answer = (
@@ -1485,7 +1502,7 @@ class EsphomeConnection {
                     room: this.room,
                     language: this.speechLanguage(),
                     purpose: this.conversationPurpose,
-                    button: yes ? 'yes' : 'no',
+                    ...origin,
                 })
             ).trim();
             if (run !== this.run) {
@@ -1508,7 +1525,7 @@ class EsphomeConnection {
             });
             await this.announce(pcm, sampleRate, followUp, answer);
         } catch (e) {
-            this.opts.log.warn(`ESPHome ${this.deviceName}: answer to the button failed — ${(e as Error).message}`);
+            this.opts.log.warn(`ESPHome ${this.deviceName}: answer to "${text}" failed — ${(e as Error).message}`);
             if (run === this.run) {
                 this.status('idle');
             }
@@ -1835,7 +1852,8 @@ class EsphomeConnection {
      */
     private onStopRequest(): void {
         this.stoppedAt = Date.now();
-        const running = !!this.capture || this.runOpen;
+        const capture = this.capture;
+        const running = !!capture || this.runOpen;
         if (!running && Date.now() - this.buttonAt < CONFIRM_GRACE_MS) {
             // A device with yes/no buttons reports the press and then stops its conversation itself: the button
             // answer ended our run already, and its reply is on the way — nothing to end, nothing to drop. With the
@@ -1857,6 +1875,14 @@ class EsphomeConnection {
             this.opts.log.debug(`ESPHome ${this.deviceName}: the device ended the conversation`);
             this.event(EVENT.RUN_END);
             this.status('idle');
+            if (this.playback && Date.now() - this.playback.startedAt < REPLACED_CLIP_MS) {
+                return; // not the user: an announcement of ours ended the conversation
+            }
+            if (Date.now() - this.ringAskedAt < RING_ACTIVE_MS) {
+                this.ringStoppedAt = Date.now(); // whatever it was, a word or a tap: the ring is what it is about
+            } else if (capture && !capture.dialog) {
+                void this.answerStopWord(capture);
+            }
             return;
         }
         if (Date.now() - this.errorSentAt < ERROR_ECHO_MS) {
@@ -1865,6 +1891,42 @@ class EsphomeConnection {
         // Nothing is open on our side, but the device still thinks so (it missed a RUN_END): end it there too.
         this.opts.log.debug(`ESPHome ${this.deviceName}: stop outside a conversation — ending it on the device`);
         this.event(EVENT.RUN_END);
+    }
+
+    /**
+     * The device ended a recording. linux-voice-assistant-cpp (ThirdReality) listens for its own stop word also then:
+     * "stop" said more than a second after the wake word makes it drop the recording, and the word never became a
+     * request — the music played on. So look whether it was said, and answer it like any other request.
+     */
+    private async answerStopWord(capture: Capture): Promise<void> {
+        const pcm = Buffer.concat(capture.chunks);
+        const { speechStartMs, endLevel } = capture.detector.report();
+        if (capture.detector.longestSoundMs <= 0) {
+            return; // a tap, nothing was said
+        }
+        const run = this.run;
+        try {
+            const speech = prepareForStt(pcm, MIC_SAMPLE_RATE, { startMs: speechStartMs, endLevel });
+            const tail = Buffer.alloc(Math.round((MIC_SAMPLE_RATE * CUT_TAIL_MS) / 1000) * 2);
+            const startedAt = Date.now();
+            const language = this.speechLanguage();
+            const text = (
+                await this.opts.stt.transcribe(Buffer.concat([speech.pcm, tail]), MIC_SAMPLE_RATE, language)
+            ).trim();
+            if (run !== this.run || !isStopCommand(text)) {
+                return;
+            }
+            this.opts.log.info(
+                `Voice Q (${this.deviceName}): ${text} (the device ended the recording at its stop word)`,
+            );
+            await this.answerAside(text, run, {
+                wakeWord: capture.wakeWord,
+                sttMs: Date.now() - startedAt,
+                audioMs: Math.round((pcm.length / 2 / MIC_SAMPLE_RATE) * 1000),
+            });
+        } catch (e) {
+            this.opts.log.debug(`ESPHome ${this.deviceName}: stop word not checked — ${(e as Error).message}`);
+        }
     }
 
     private onAudio(audio: VoiceAssistantAudio): void {
@@ -2492,6 +2554,11 @@ class EsphomeConnection {
 
     /** See {@link EsphomeSatellites.ring}. */
     async ring(pcm: Buffer, sampleRate: number): Promise<RingEnd> {
+        this.ringAskedAt = Date.now();
+        if (Date.now() - this.ringStoppedAt < RING_ACTIVE_MS) {
+            this.ringStoppedAt = 0;
+            return 'stopped'; // after the wake word, see onStopRequest
+        }
         const inUse = (): boolean => !!this.capture || this.runOpen || this.playing;
         if (inUse() || Date.now() - this.spokeAt < RING_RESUME_MS) {
             return 'busy';
@@ -2517,6 +2584,7 @@ class EsphomeConnection {
                 resolve(how);
             });
         });
+        this.ringAskedAt = Date.now();
         const playedMs = Date.now() - startedAt;
         if (end === 'replaced') {
             return 'busy';
@@ -2526,6 +2594,7 @@ class EsphomeConnection {
         }
         // Cut off. A wake word opens a request right after it: the ring waits for that. Else somebody stopped it.
         await new Promise(resolve => setTimeout(resolve, RING_WAKE_MS));
+        this.ringAskedAt = Date.now();
         if (inUse() || this.run !== run) {
             return 'busy';
         }
