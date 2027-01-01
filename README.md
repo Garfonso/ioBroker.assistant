@@ -248,6 +248,8 @@ train it twice.
 * (@Garfonso) A wake word said once more at the start of a request ("Alexa, switch the light on") is no longer taken for a device
 * (@Garfonso) A ringing timer or alarm is quiet while an ESPHome satellite listens, so "stop" is heard, and the stop word of the device or a tap ends it
 * (@Garfonso) A short word after the wake word ("stop", "halt") is no longer dropped as a click
+* (@Garfonso) A timer gets its name also without "for" ("timer pasta 10 minutes"), and one without a name is called by its duration
+* (@Garfonso) "Cancel the 10 minute timer" cancels only that one, and with several timers running "cancel the timer" asks which one
 
 ### 1.24.0 (2026-12-27)
 * (@GermanBluefox) The passwords and encryption keys of the ESPHome satellites are stored encrypted (needs js-controller 7.0.7)
