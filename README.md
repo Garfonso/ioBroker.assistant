@@ -238,6 +238,7 @@ train it twice.
     ### **WORK IN PROGRESS**
 -->
 ### **WORK IN PROGRESS**
+* (@Garfonso) Radio stations of another adapter (webradio) are played without an LLM: "play WDR 2", "play radio Bob", "play radio" for the last one, and "radio off" stops it
 * (@Garfonso) A question about a door or window contact is answered with "open" or "closed" instead of "on" or "off"
 
 ### 1.24.0 (2026-12-27)

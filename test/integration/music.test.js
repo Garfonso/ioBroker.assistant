@@ -6,6 +6,8 @@ const assert = require('node:assert/strict');
 const {
     parseMusicPlayerRows,
     parseMusicCommand,
+    parseMusicStop,
+    stationLike,
     youtubeMusicQuery,
     findMusic,
     playMusic,
@@ -169,10 +171,10 @@ test('parseMusicCommand: songs on a TV go to YouTube', () => {
     });
     // only TVs configured
     assert.deepEqual(parseMusicCommand('spiel das Album Abbey Road', [], TVS), { kind: 'album', query: 'Abbey Road' });
-    // channels and videos are the YouTube parser's, radio and podcasts nobody's
+    // channels and videos are the YouTube parser's, podcasts nobody's
     assert.equal(parse('spiel den Kanal Sailing OceanAir'), null);
     assert.equal(parse('spiel das Video Bohemian Rhapsody von Queen'), null);
-    assert.equal(parse('spiel Radio Bob'), null);
+    assert.equal(parse('spiel den Podcast Lage der Nation'), null);
     assert.equal(parse('spiel Queen auf Spotify und YouTube'), null);
     // without a kind word and without "von", YouTube alone is the YouTube parser's
     assert.equal(parse('spiel Sailing OceanAir auf YouTube'), null);
@@ -593,4 +595,138 @@ test('spotifyTooOld: messages since spotify-premium 3.3.0', () => {
     for (const v of ['3.2.0', '3.1.0', '2.9.9', '', undefined, 'x']) {
         assert.equal(spotifyTooOld(v), true, String(v));
     }
+});
+
+test('parseMusicCommand: "Radio"/"Sender" before the name is a station, without a name the last one', () => {
+    assert.deepEqual(parse('Spiel Radio Bob.'), { kind: 'radio', query: 'Bob' });
+    assert.deepEqual(parse('spiel bitte den Sender WDR 2'), { kind: 'radio', query: 'WDR 2' });
+    assert.deepEqual(parse('play the radio station BBC Radio 4'), { kind: 'radio', query: 'BBC Radio 4' });
+    assert.deepEqual(parse('включи радио Рекорд'), { kind: 'radio', query: 'Рекорд' });
+    assert.deepEqual(parse('spiel Radio WDR 2 in der Küche'), {
+        kind: 'radio',
+        query: 'WDR 2',
+        player: 'Küche',
+        service: 'spotify',
+    });
+    assert.deepEqual(parse('Spiel Radio'), { kind: 'radio', query: '' });
+    assert.deepEqual(parse('Spiel das Radio in der Küche'), {
+        kind: 'radio',
+        query: '',
+        player: 'Küche',
+        service: 'spotify',
+    });
+    // may be a device named "Radio"
+    assert.equal(parse('starte das Radio'), null);
+    assert.equal(parse('включи радио'), null);
+    // a song with the word in its title, and music "on the radio"
+    assert.deepEqual(parse('spiel das Lied Radio Ga Ga von Queen'), {
+        kind: 'track',
+        query: 'Radio Ga Ga',
+        artist: 'Queen',
+    });
+    assert.equal(parse('spiel Radio Ga Ga von Queen'), null);
+    assert.equal(parse('spiel Queen im Radio'), null);
+    // only the station said
+    assert.deepEqual(parse('Spiel WDR 2.'), { kind: 'auto', query: 'WDR 2', guess: true });
+});
+
+test('parseMusicStop: "Radio aus", with a player or its room; anything else stays', () => {
+    const stop = text => parseMusicStop(text, PLAYERS);
+    for (const text of ['Radio aus.', 'Mach bitte die Musik aus', 'Stopp das Radio', 'stop the music', 'выключи радио']) {
+        assert.deepEqual(stop(text), {}, text);
+    }
+    assert.deepEqual(stop('Mach die Musik im Büro aus'), { player: 'Arbeitszimmer' });
+    assert.equal(stop('Radio an'), null);
+    assert.equal(stop('Licht und Musik aus'), null);
+    assert.equal(stop('Mach das Radio im Keller aus'), null, 'no player there: maybe a device');
+    assert.equal(stop('Mach das Licht aus'), null);
+});
+
+test('stationLike: a number has to be the same, a number word is one, "Radio" may be missing', () => {
+    assert.ok(stationLike('WDR 2', 'WDR 2'));
+    assert.ok(stationLike('WDR zwei', 'WDR 2'));
+    assert.ok(stationLike('WDR 2', 'WDR 2 - Rheinland'));
+    assert.ok(stationLike('eins live', '1LIVE'));
+    assert.ok(stationLike('Eins', 'radioeins'));
+    assert.ok(stationLike('Bob', 'RADIO BOB!'));
+    assert.ok(!stationLike('WDR 2', 'WDR 4'));
+    assert.ok(!stationLike('WDR', 'WDR 2'));
+});
+
+/** A fake adapter with stations only: a favourite and a catalog; a type without `radio` finds nothing. */
+function fakeRadio(stations) {
+    const calls = [];
+    const ask = async (command, message) => {
+        calls.push({ command, ...message });
+        if (command === 'play') {
+            return {
+                ok: true,
+                device: { id: 'bad', name: 'Bad' },
+                station: message.uri ? { name: message.uri, uri: message.uri } : { name: 'WDR 2', uri: 'wdr_2' },
+            };
+        }
+        if (command === 'getPlaylists') {
+            return { playlists: [] };
+        }
+        const query = message.query.toLowerCase();
+        return {
+            items: message.type.split(',').includes('radio')
+                ? stations.filter(s => s.name.toLowerCase().includes(query)).map(s => ({ type: 'radio', ...s }))
+                : [],
+        };
+    };
+    return { ask, calls };
+}
+
+const RADIO = { name: 'Bad', instance: 'webradio.0', device: 'bad', room: 'Bad', standard: true };
+const STATIONS = [
+    { uri: 'u4', name: 'WDR 4' },
+    { uri: 'u2r', name: 'WDR 2 Rheinland' },
+    { uri: 'wdr_2', name: 'WDR 2' },
+    { uri: 'bob', name: 'RADIO BOB!' },
+];
+
+test('playMusic: a station on a player of another adapter, by its name alone or with "Radio"', async () => {
+    const play = async (req, stations = STATIONS) => {
+        const radio = fakeRadio(stations);
+        const res = await playMusic(req, RADIO, { ask: radio.ask, language: 'de', sayPlayer: false });
+        return { res, calls: radio.calls };
+    };
+    // "Spiel WDR 2": guessed, only what is named like it
+    let { res, calls } = await play({ kind: 'auto', query: 'WDR 2', strict: true });
+    assert.equal(res.text, 'Ich spiele WDR 2.');
+    assert.equal(calls[0].type, 'artist,playlist,album,track,radio');
+    assert.deepEqual(calls.at(-1), { command: 'play', uri: 'wdr_2', device: 'bad' });
+    ({ res } = await play({ kind: 'auto', query: 'WDR zwei', strict: true }));
+    assert.equal(res.hit.uri, 'wdr_2');
+    ({ res } = await play({ kind: 'auto', query: 'mit dem Hund', strict: true }));
+    assert.equal(res.reason, 'NOT_FOUND');
+    ({ res } = await play({ kind: 'auto', query: 'WDR 2', strict: true }, [STATIONS[0]]));
+    assert.equal(res.reason, 'NOT_FOUND', 'WDR 4 is another station');
+    // "Spiel Radio Bob"
+    ({ res } = await play({ kind: 'radio', query: 'Bob' }));
+    assert.equal(res.text, 'Ich spiele RADIO BOB!.');
+    ({ res } = await play({ kind: 'radio', query: 'Nirgendwo' }));
+    assert.equal(res.text, 'Ich habe keinen Sender „Nirgendwo“ gefunden.');
+    // "Spiel Radio": the last station
+    ({ res, calls } = await play({ kind: 'radio', query: '' }));
+    assert.deepEqual(calls, [{ command: 'play', device: 'bad' }]);
+    assert.equal(res.text, 'Ich spiele WDR 2.');
+});
+
+test('playMusic: spotify-premium is never asked for stations', async () => {
+    const calls = [];
+    const ask = async (command, message) => {
+        calls.push(message);
+        return command === 'search' ? { items: [] } : { playlists: [] };
+    };
+    await playMusic({ kind: 'auto', query: 'WDR zwei', strict: true }, PLAYERS[0], {
+        ask,
+        language: 'de',
+        sayPlayer: false,
+    });
+    assert.deepEqual(
+        calls.map(c => c.type),
+        ['artist,playlist,album,track'],
+    );
 });

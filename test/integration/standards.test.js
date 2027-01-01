@@ -11,6 +11,7 @@ const {
     pictureOf,
     redactPictures,
     compareInstances,
+    playerState,
 } = require('../../build/lib/standards');
 const {
     parseCallCommand,
@@ -295,4 +296,21 @@ test('quickReply speaks the language of the question', () => {
     assert.equal(quickReply('ru', 'pictureSent', { what: 'Вход' }), 'Отправила тебе снимок: Вход.');
     // a male voice speaks of itself as a man
     assert.equal(quickReply('ru', 'pictureSent', { what: 'Вход', gender: 'male' }), 'Отправил тебе снимок: Вход.');
+});
+
+test('playerState: the state with the role below the player, stop when there is no pause', () => {
+    const state = (id, role, common = {}) => ({ _id: `webradio.0.targets.${id}`, type: 'state', common: { role, ...common } });
+    const states = [
+        state('bath.play', 'button.play'),
+        state('bath.stop', 'button.stop'),
+        state('bath_2.stop', 'button.stop'),
+        state('kitchen.stop', 'button.stop'),
+        state('kitchen.pause', 'media.pause'),
+        state('kitchen.volume', 'level.volume', { write: false }),
+    ];
+    assert.equal(playerState(states, 'bath', 'pause')._id, 'webradio.0.targets.bath.stop');
+    assert.equal(playerState(states, 'bath_2', 'pause')._id, 'webradio.0.targets.bath_2.stop');
+    assert.equal(playerState(states, 'kitchen', 'pause')._id, 'webradio.0.targets.kitchen.pause');
+    assert.equal(playerState(states, 'kitchen', 'volume'), null, 'not writable');
+    assert.equal(playerState(states, 'bath', 'next'), null);
 });

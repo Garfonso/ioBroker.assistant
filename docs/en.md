@@ -354,6 +354,11 @@ this:
 - **"play the Piano Guys"** without a kind word — the same search, but it plays only an artist, playlist, album or
   track named like it; otherwise the sentence goes on to the LLM ("play with the dog").
 
+**Radio stations** of an adapter with the shared commands (e.g. webradio) work the same way: *"play WDR 2"* plays the
+station of that name (numbers have to be right, *"WDR zwei"* is WDR 2), *"play radio Bob"* only looks for stations,
+*"play radio"* goes on with the last one. *"Radio off"* or *"stop the music"* stops the player you speak to, or the
+named one (*"… in the kitchen"*) — only while it plays, otherwise a device may be meant.
+
 If a named device sleeps (Spotify answers 404), spotify-premium transfers the playback to it and tries once more.
 A sentence needs "play"/"spiel" or a kind word (song, track, album, band, artist, playlist, music); "включи
 Queen" without a kind word goes to the device commands and the LLM. If the sentence names a TV or

@@ -924,7 +924,7 @@ const LABEL_MARKERS = new Set(['an', 'fuer', 'for', 'to', 'about', 'про']);
  */
 const ALARM_RE = /(?:(?<![\p{L}])(weck\p{L}*|wake|буди\p{L}*|разбуд\p{L}*)|alarms?|wecker)(?![\p{L}])/iu;
 /** Hour number words → digits (no fractions — those are handled by the clock regexes). de/en/ru, 1–12. */
-const HOUR_WORDS: Record<string, string> = {
+export const HOUR_WORDS: Record<string, string> = {
     ein: '1',
     eine: '1',
     einen: '1',
