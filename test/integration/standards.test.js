@@ -11,6 +11,7 @@ const {
     pictureOf,
     redactPictures,
     compareInstances,
+    playerState,
 } = require('../../build/lib/standards');
 const {
     parseCallCommand,
@@ -388,4 +389,21 @@ test('openItems and the list replies', () => {
     assert.equal(quickReply('de', 'listItems', { names }), 'Auf der Liste stehen: Milch und Butter.');
     assert.equal(quickReply('de', 'listAdded', { names: ['Milch'] }), 'Ich habe Milch auf die Liste gesetzt.');
     assert.equal(quickReply('en', 'whichItem', { names }), 'Which one do you mean: Milch or Butter?');
+});
+
+test('playerState: the state with the role below the player, stop when there is no pause', () => {
+    const state = (id, role, common = {}) => ({ _id: `webradio.0.targets.${id}`, type: 'state', common: { role, ...common } });
+    const states = [
+        state('bath.play', 'button.play'),
+        state('bath.stop', 'button.stop'),
+        state('bath_2.stop', 'button.stop'),
+        state('kitchen.stop', 'button.stop'),
+        state('kitchen.pause', 'media.pause'),
+        state('kitchen.volume', 'level.volume', { write: false }),
+    ];
+    assert.equal(playerState(states, 'bath', 'pause')._id, 'webradio.0.targets.bath.stop');
+    assert.equal(playerState(states, 'bath_2', 'pause')._id, 'webradio.0.targets.bath_2.stop');
+    assert.equal(playerState(states, 'kitchen', 'pause')._id, 'webradio.0.targets.kitchen.pause');
+    assert.equal(playerState(states, 'kitchen', 'volume'), null, 'not writable');
+    assert.equal(playerState(states, 'bath', 'next'), null);
 });

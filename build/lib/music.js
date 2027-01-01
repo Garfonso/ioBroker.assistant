@@ -4,10 +4,12 @@ exports.SPOTIFY_MIN_VERSION = exports.OUTDATED = exports.ADAPTER_DOWN = exports.
 exports.spotifyTooOld = spotifyTooOld;
 exports.parseMusicPlayerRows = parseMusicPlayerRows;
 exports.parseMusicCommand = parseMusicCommand;
+exports.parseMusicStop = parseMusicStop;
 exports.youtubeMusicQuery = youtubeMusicQuery;
 exports.titleCore = titleCore;
 exports.namedLike = namedLike;
 exports.artistLike = artistLike;
+exports.stationLike = stationLike;
 exports.directSpotifyUri = directSpotifyUri;
 exports.musicRequestOf = musicRequestOf;
 exports.findMusic = findMusic;
@@ -27,6 +29,7 @@ exports.musicReply = musicReply;
  * Which player is meant comes from a settings table (name, spotify-premium instance, Spotify Connect device, room),
  * chosen like the YouTube players: the named one, else the one in the room of the request, else the first row.
  */
+const nlu_1 = require("./nlu");
 const youtube_1 = require("./youtube");
 Object.defineProperty(exports, "findMusicPlayer", { enumerable: true, get: function () { return youtube_1.findPlayer; } });
 /** A failure with the reason spotify-premium (or the way to it) gave. */
@@ -196,17 +199,23 @@ const FOREIGN_WORDS = new Set([
     'videos',
     'видео',
     'ролик',
-    'radio',
-    'radiosender',
-    'sender',
-    'station',
-    'радио',
     'podcast',
     'podcasts',
     'подкаст',
     'hoerbuch',
     'audiobook',
     'аудиокнигу',
+]);
+/** A station of an internet radio adapter: "spiel Radio Bob", "spiel den Sender WDR 2" */
+const RADIO_WORDS = new Set([
+    'radio',
+    'radiosender',
+    'radiostation',
+    'sender',
+    'station',
+    'радио',
+    'радиостанцию',
+    'станцию',
 ]);
 /**
  * Verbs that only mean playing: "<title> von <artist>" without a kind word needs one of them — "включи обогреватель
@@ -228,8 +237,9 @@ const NOT_A_QUERY = new Set(['nochmal', 'noch mal', 'weiter', 'again', 'more', '
  * Needs a kind word (Lied/Song/Titel, Album, Künstler/Band, Playlist, Musik, Clip/Musikvideo/клип — a clip always goes
  * to YouTube, only the TVs count as its players), "<title> von <artist>" after a verb that
  * only means playing (spiel/play, not "включи"), or the word Spotify — "spiel Queen" alone stays with the rest of the
- * pipeline (the cloud model has the tools). A sentence with a word of the YouTube parser (Kanal, Video) or of something
- * not supported here (Radio, Podcast) is not taken. A player name or room right after the verb or at the end (with a
+ * pipeline (the cloud model has the tools). "Radio"/"Sender" before the name asks for a station, without a name for the
+ * last one. A sentence with a word of the YouTube parser (Kanal, Video) or of something not supported here (Podcast) is
+ * not taken. A player name or room right after the verb or at the end (with a
  * preposition) is cut off the query.
  *
  * The service: said ("auf Spotify", "auf YouTube" — then only players of that service count), else the one of the
@@ -349,6 +359,13 @@ function parseMusicCommand(text, players, tvs = []) {
                 i++;
             }
         }
+        else if (!kind && i < low.length && RADIO_WORDS.has(low[i])) {
+            kind = 'radio';
+            i++;
+            if (i < low.length && (low[i] === 'station' || low[i] === 'sender')) {
+                i++; // "the radio station …"
+            }
+        }
         else if (!kind && i < low.length && MUSIC_WORDS.has(low[i])) {
             kind = 'artist';
             i++;
@@ -363,7 +380,7 @@ function parseMusicCommand(text, players, tvs = []) {
             if (!found) {
                 break;
             }
-            if (found.end >= low.length) {
+            if (found.end >= low.length && kind !== 'radio') {
                 return null; // only a place, nothing to search for ("spiel Musik im Wohnzimmer")
             }
             place = found;
@@ -372,6 +389,12 @@ function parseMusicCommand(text, players, tvs = []) {
         else {
             break;
         }
+    }
+    if (!kind && low.slice(i).some(w => RADIO_WORDS.has(w))) {
+        return null; // "spiel Queen im Radio"
+    }
+    if (kind === 'radio' && low.slice(i).some(w => SPLIT_WORDS.has(w))) {
+        return null; // "spiel Radio Ga Ga von Queen" is a song
     }
     let end = words.length;
     const trimTail = () => {
@@ -408,7 +431,7 @@ function parseMusicCommand(text, players, tvs = []) {
         while (start > i && PREPOSITIONS.has(low[start - 1])) {
             start--;
         }
-        if (start <= i) {
+        if (start <= i && kind !== 'radio') {
             continue; // nothing would be left to search for
         }
         place = { player: c.player, service: c.service, end };
@@ -434,7 +457,7 @@ function parseMusicCommand(text, players, tvs = []) {
         artist = query;
         query = '';
     }
-    else if (kind !== 'artist' && kind !== 'playlist' && (kind || playVerb)) {
+    else if (kind !== 'artist' && kind !== 'playlist' && kind !== 'radio' && (kind || playVerb)) {
         // "<title> von <artist>": the last split word that has something on both sides
         for (let k = restLow.length - 2; k >= 1; k--) {
             if (SPLIT_WORDS.has(restLow[k])) {
@@ -477,7 +500,9 @@ function parseMusicCommand(text, players, tvs = []) {
             return null;
         }
     }
-    if ((!query && !artist) || NOT_A_QUERY.has((0, youtube_1.fold)(query || artist))) {
+    // "Spiel Radio" goes on with the last station; "включи радио", "starte das Radio" may be a device of that name
+    const lastStation = kind === 'radio' && !query && playVerb;
+    if (!lastStation && ((!query && !artist) || NOT_A_QUERY.has((0, youtube_1.fold)(query || artist)))) {
         return null;
     }
     const service = said || place?.service;
@@ -489,6 +514,34 @@ function parseMusicCommand(text, players, tvs = []) {
         ...(service ? { service } : {}),
         ...(guess ? { guess } : {}),
     };
+}
+const STOP_WORDS = new Set(['aus', 'stopp', 'stoppe', 'stop', 'beende', 'off', 'выключи', 'останови', 'стоп']);
+const PLAYBACK_WORDS = new Set(['radio', 'musik', 'music', 'радио', 'музыку', 'музыка']);
+const STOP_FILLERS = new Set(['mach', 'mache', 'schalt', 'schalte', 'turn', 'switch', 'die', 'das', 'hier', 'jetzt']);
+/**
+ * Understand "Radio aus", "mach die Musik in der Küche aus", "stop the music", "выключи радио": the player as said, if
+ * the request named one. Null for anything else, also when a word is left that is no player.
+ *
+ * @param text what was said
+ * @param players the music players
+ */
+function parseMusicStop(text, players) {
+    const words = (0, youtube_1.fold)(text).split(' ').filter(Boolean);
+    if (!words.some(w => STOP_WORDS.has(w)) || !words.some(w => PLAYBACK_WORDS.has(w))) {
+        return null;
+    }
+    const rest = words
+        .filter(w => !STOP_WORDS.has(w) &&
+        !PLAYBACK_WORDS.has(w) &&
+        !STOP_FILLERS.has(w) &&
+        !POLITE.has(w) &&
+        !PREPOSITIONS.has(w))
+        .join(' ');
+    if (!rest) {
+        return {};
+    }
+    const named = players.find(p => (0, youtube_1.fold)(p.name) === rest || (0, youtube_1.fold)(p.room) === rest);
+    return named ? { player: named.name } : null;
 }
 /**
  * The same request as a YouTube search: a song is a video "title artist", an album a playlist "album artist", an
@@ -544,8 +597,33 @@ function artistLike(said, artists) {
     // "Beatles" is "The Beatles", "Queen" is not "Queens of the Stone Age"
     return list.some(a => (0, youtube_1.similarName)(said, a) || (!!folded && ` ${(0, youtube_1.fold)(a)} `.includes(` ${folded} `)));
 }
+/** "WDR zwei" → "WDR 2": speech recognition writes numbers as words, most stations have digits. */
+function withDigits(text) {
+    return text
+        .split(/\s+/)
+        .map(word => nlu_1.HOUR_WORDS[(0, youtube_1.fold)(word)] ?? word)
+        .join(' ');
+}
+/**
+ * Is a station named like what was said? "WDR zwei" is "WDR 2" and "Bob" is "Radio Bob", but "WDR 2" is not "WDR 4":
+ * the numbers have to be the same.
+ *
+ * @param said the station as said
+ * @param name name of the station
+ */
+function stationLike(said, name) {
+    const numbers = (text) => (text.match(/\d+/g) || []).join(' ');
+    return [said, withDigits(said)].some(wanted => [name, titleCore(name)].some(n => numbers(n) === numbers(wanted) && ((0, youtube_1.similarName)(wanted, n) || (0, youtube_1.similarName)(`Radio ${wanted}`, n))));
+}
+/** The station meant: the one of exactly this name, else one named like it. */
+function bestStation(said, items) {
+    const stations = items.filter(i => i.type === 'radio');
+    const key = (text) => (0, youtube_1.fold)(text).replace(/ /g, '');
+    const exact = [key(said), key(withDigits(said))];
+    return stations.find(i => exact.includes(key(i.name))) || stations.find(i => stationLike(said, i.name));
+}
 function toHit(item) {
-    if (!item?.uri || !['track', 'album', 'artist', 'playlist'].includes(item.type)) {
+    if (!item?.uri || !['track', 'album', 'artist', 'playlist', 'radio'].includes(item.type)) {
         return null;
     }
     return {
@@ -588,14 +666,16 @@ function musicRequestOf(args) {
     if (!query && !artist) {
         return null;
     }
-    const kind = ['track', 'album', 'artist', 'playlist'].find(k => k === args.kind) || 'auto';
-    if (!query && (kind === 'artist' || kind === 'playlist')) {
+    const kind = ['track', 'album', 'artist', 'playlist', 'radio'].find(k => k === args.kind) || 'auto';
+    if (!query && (kind === 'artist' || kind === 'playlist' || kind === 'radio')) {
         query = artist;
         artist = '';
     }
     return { kind, query, ...(artist ? { artist } : {}) };
 }
 const LIMIT = 5;
+/** Stations: more of them, many have several streams and regional versions */
+const STATION_LIMIT = 10;
 /**
  * Find what was asked for, the best hit first.
  *
@@ -604,13 +684,15 @@ const LIMIT = 5;
  *   like the title and by the artist wins, else Spotify's first.
  * - artist: the artist named like it, else Spotify's first.
  * - playlist: a playlist of the user named like it (or the only one containing the words), else the catalog.
- * - auto: an artist, playlist, album or track named like it (in this order), else the first track.
+ * - radio: the station named like it, else the first one.
+ * - auto: an artist, playlist, album, track or station named like it (in this order), else the first track.
  *
  * @param req what to find
  * @param search the search of spotify-premium
  * @param playlists the playlists of the user
+ * @param radio the adapter may have radio stations (spotify-premium has none)
  */
-async function findMusic(req, search, playlists) {
+async function findMusic(req, search, playlists, radio = false) {
     const query = req.query.trim();
     const artist = (req.artist || '').trim();
     const direct = directSpotifyUri(query);
@@ -652,9 +734,25 @@ async function findMusic(req, search, playlists) {
             const items = await search({ query, type: 'playlist', limit: LIMIT });
             return ordered(items, items.find(i => namedLike(query, i.name)));
         }
+        case 'radio': {
+            let first = [];
+            for (const text of new Set([query, withDigits(query), `Radio ${query}`])) {
+                const items = await search({ query: text, type: 'radio', limit: STATION_LIMIT });
+                const best = bestStation(query, items);
+                if (best) {
+                    return ordered(items, best);
+                }
+                first = first.length ? first : items;
+            }
+            return req.strict ? [] : ordered(first, undefined);
+        }
         default: {
             const text = [query, artist].filter(Boolean).join(' ');
-            const items = await search({ query: text, type: 'artist,playlist,album,track', limit: LIMIT });
+            const items = await search({
+                query: text,
+                type: `artist,playlist,album,track${radio ? ',radio' : ''}`,
+                limit: LIMIT,
+            });
             // "Piano Guys" is the artist "The Piano Guys"
             const named = (i) => namedLike(text, i.name) || (i.type === 'artist' && artistLike(text, [i.name]));
             let best;
@@ -664,8 +762,18 @@ async function findMusic(req, search, playlists) {
                     break;
                 }
             }
+            best ||= bestStation(text, items);
+            if (!best && radio && withDigits(text) !== text) {
+                // "WDR zwei"
+                const stations = await findMusic({ kind: 'radio', query: text, strict: true }, search);
+                if (stations.length) {
+                    return stations;
+                }
+            }
             if (req.strict) {
-                return best ? ordered(items.filter(named), best) : [];
+                return best
+                    ? ordered(items.filter(i => i === best || named(i)), best)
+                    : [];
             }
             return ordered(items, best || items.find(i => i.type === 'track') || items[0]);
         }
@@ -708,15 +816,16 @@ function unwrap(answer) {
  *
  * @param req what to find
  * @param ask the way to the adapter
+ * @param radio the adapter may have radio stations
  */
-async function searchMusic(req, ask) {
+async function searchMusic(req, ask, radio = false) {
     return findMusic(req, async (request) => {
         const items = unwrap(await ask('search', request)).items;
         return Array.isArray(items) ? items : [];
     }, async (search) => {
         const list = unwrap(await ask('getPlaylists', { search })).playlists;
         return Array.isArray(list) ? list : [];
-    });
+    }, radio);
 }
 /**
  * Find something and play it on a player.
@@ -734,18 +843,24 @@ async function playMusic(req, player, deps) {
             player: player.name,
             reason: reason || 'FAILED',
             ...(hit ? { hit } : {}),
-            text: musicReply(lang, errorKey(reason, player), { instance: player.instance, device: player.device }),
+            text: musicReply(lang, errorKey(reason, player), {
+                instance: player.instance,
+                device: player.device,
+                other: player.standard,
+            }),
         };
     };
+    /** "Spiel Radio": the last station, whose name only the answer tells */
+    const resume = req.kind === 'radio' && !req.query;
     let hits;
     try {
-        hits = await searchMusic(req, deps.ask);
+        hits = resume ? [] : await searchMusic(req, deps.ask, player.standard);
     }
     catch (e) {
         return fail(e);
     }
-    const hit = hits[0];
-    if (!hit) {
+    let hit = hits[0];
+    if (!hit && !resume) {
         return {
             ok: false,
             player: player.name,
@@ -755,15 +870,23 @@ async function playMusic(req, player, deps) {
                 query: req.query,
                 artist: req.artist,
                 gender: deps.gender,
+                other: player.standard,
             }),
         };
     }
     let answer;
     try {
-        answer = unwrap(await deps.ask('play', { uri: hit.uri, ...(player.device ? { device: player.device } : {}) }));
+        answer = unwrap(await deps.ask('play', {
+            ...(hit ? { uri: hit.uri } : {}),
+            ...(player.device ? { device: player.device } : {}),
+        }));
     }
     catch (e) {
         return fail(e, hit);
+    }
+    if (!hit) {
+        const name = typeof answer.station?.name === 'string' ? answer.station.name : 'Radio';
+        hit = { kind: 'radio', uri: String(answer.station?.uri ?? ''), name };
     }
     const device = typeof answer.device?.name === 'string' ? answer.device.name : '';
     return {
@@ -844,6 +967,8 @@ function describeHit(lang, hit) {
                 return `Musik von ${hit.name}`;
             case 'playlist':
                 return `die Playlist „${hit.name}“`;
+            case 'radio':
+                return hit.name;
         }
     }
     if (lang === 'ru') {
@@ -857,6 +982,8 @@ function describeHit(lang, hit) {
                 return hit.name;
             case 'playlist':
                 return `плейлист «${hit.name}»`;
+            case 'radio':
+                return hit.name;
         }
     }
     const by = artists ? ` by ${artists}` : '';
@@ -869,6 +996,8 @@ function describeHit(lang, hit) {
             return `music by ${hit.name}`;
         case 'playlist':
             return `the playlist "${hit.name}"`;
+        case 'radio':
+            return hit.name;
     }
     return hit.name;
 }
@@ -881,6 +1010,7 @@ function describeMissing(lang, kind, query, artist) {
             album: 'kein Album',
             artist: 'keinen Künstler',
             playlist: 'keine Playlist',
+            radio: 'keinen Sender',
         };
         if (kind === 'auto') {
             return `nichts zu „${name}“`;
@@ -891,7 +1021,7 @@ function describeMissing(lang, kind, query, artist) {
         return `${what[kind]} „${query}“${artist && kind !== 'artist' ? ` von ${artist}` : ''}`;
     }
     if (lang === 'ru') {
-        const what = { track: 'песню', album: 'альбом', artist: 'исполнителя', playlist: 'плейлист' };
+        const what = { track: 'песню', album: 'альбом', artist: 'исполнителя', playlist: 'плейлист', radio: 'станцию' };
         if (kind === 'auto') {
             return `ничего по запросу «${name}»`;
         }
@@ -906,8 +1036,31 @@ function describeMissing(lang, kind, query, artist) {
     if (!query) {
         return `no ${kind === 'album' ? 'album' : 'track'} by ${artist}`;
     }
-    return `no ${kind} "${query}"${artist && kind !== 'artist' ? ` by ${artist}` : ''}`;
+    return `no ${kind === 'radio' ? 'station' : kind} "${query}"${artist && kind !== 'artist' ? ` by ${artist}` : ''}`;
 }
+/** Replies for a player of another adapter than spotify-premium, where the usual one speaks of Spotify. */
+const OTHER_REPLIES = {
+    notFound: {
+        de: v => `Ich habe ${describeMissing('de', v.kind || 'track', v.query || '', v.artist || '')} gefunden.`,
+        ru: v => `Не ${v.gender === 'male' ? 'нашёл' : 'нашла'} ${describeMissing('ru', v.kind || 'track', v.query || '', v.artist || '')}.`,
+        en: v => `I found ${describeMissing('en', v.kind || 'track', v.query || '', v.artist || '')}.`,
+    },
+    failed: {
+        de: () => 'Das Abspielen hat gerade nicht geklappt.',
+        ru: () => 'Сейчас не получилось включить.',
+        en: () => 'Playing that did not work just now.',
+    },
+    adapterDown: {
+        de: v => `Der Adapter ${v.instance} läuft nicht.`,
+        ru: v => `Адаптер ${v.instance} не запущен.`,
+        en: v => `The adapter ${v.instance} is not running.`,
+    },
+    deviceOffline: {
+        de: v => `Das Gerät „${v.device}“ ist gerade nicht erreichbar.`,
+        ru: v => `Устройство «${v.device}» сейчас недоступно.`,
+        en: v => `The device "${v.device}" is not reachable right now.`,
+    },
+};
 /**
  * A spoken reply of the music feature.
  *
@@ -917,6 +1070,10 @@ function describeMissing(lang, kind, query, artist) {
  */
 function musicReply(lang, key, v = {}) {
     const what = v.hit ? describeHit(lang, v.hit) : '';
+    if (v.other && OTHER_REPLIES[key]) {
+        const text = OTHER_REPLIES[key];
+        return (lang === 'de' ? text.de : lang === 'ru' ? text.ru : text.en)(v);
+    }
     const missing = describeMissing(lang, v.kind || 'track', v.query || '', v.artist || '');
     if (lang === 'de') {
         switch (key) {

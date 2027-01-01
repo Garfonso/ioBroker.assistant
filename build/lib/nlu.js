@@ -10,7 +10,7 @@
  * returns `null`, so the caller falls through to the local/cloud LLM.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Nlu = exports.MAX_COMMAND_WORDS = void 0;
+exports.Nlu = exports.MAX_COMMAND_WORDS = exports.HOUR_WORDS = void 0;
 exports.openClosedText = openClosedText;
 exports.spelledNumbersToDigits = spelledNumbersToDigits;
 exports.parseClockTime = parseClockTime;
@@ -828,7 +828,7 @@ const LABEL_MARKERS = new Set(['an', 'fuer', 'for', 'to', 'about', 'про']);
  */
 const ALARM_RE = /(?:(?<![\p{L}])(weck\p{L}*|wake|буди\p{L}*|разбуд\p{L}*)|alarms?|wecker)(?![\p{L}])/iu;
 /** Hour number words → digits (no fractions — those are handled by the clock regexes). de/en/ru, 1–12. */
-const HOUR_WORDS = {
+exports.HOUR_WORDS = {
     ein: '1',
     eine: '1',
     einen: '1',
@@ -892,9 +892,9 @@ function parseClockTime(text) {
     // intact. The articles "ein/eine/einen" only before "uhr" ("ein uhr"), not in "stelle einen wecker".
     t = t
         .split(/\s+/)
-        .map((w, i, words) => Object.prototype.hasOwnProperty.call(HOUR_WORDS, w) &&
+        .map((w, i, words) => Object.prototype.hasOwnProperty.call(exports.HOUR_WORDS, w) &&
         (!['ein', 'eine', 'einen', 'eins'].includes(w) || words[i + 1]?.replace(/[.,!?;:]+$/u, '') === 'uhr')
-        ? HOUR_WORDS[w]
+        ? exports.HOUR_WORDS[w]
         : w)
         .join(' ');
     const pm = /(?<![\p{L}])(pm|nachmittags|abends|вечера)(?![\p{L}])/u.test(t);

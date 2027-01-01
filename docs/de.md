@@ -370,6 +370,11 @@ Assistent sucht so:
 - **„spiel die Piano Guys"** ohne Art-Wort — dieselbe Suche, gespielt wird aber nur ein Interpret, eine Playlist,
   ein Album oder ein Titel dieses Namens; sonst geht der Satz weiter ans LLM („spiel mit dem Hund").
 
+**Radiosender** eines Adapters mit den gemeinsamen Befehlen (z. B. webradio) gehen genauso: *„spiel WDR 2"* spielt
+den Sender dieses Namens (Zahlen müssen stimmen, *„WDR zwei"* ist WDR 2), *„spiel Radio Bob"* sucht nur Sender,
+*„spiel Radio"* setzt den letzten fort. *„Radio aus"* oder *„mach die Musik aus"* stoppt den Player, mit dem man
+spricht, oder den genannten (*„… in der Küche"*) — nur wenn er gerade spielt, sonst ist vielleicht ein Gerät gemeint.
+
 Schläft ein benanntes Gerät (Spotify meldet 404), übergibt spotify-premium die Wiedergabe dorthin und versucht es
 noch einmal. Ein Satz braucht „spiel"/„play" oder ein Art-Wort (Lied, Song, Titel, Album, Band, Künstler, Playlist, Musik);
 „включи Queen" ohne Art-Wort geht an die Gerätebefehle und das LLM. Nennt der

@@ -14,6 +14,7 @@ exports.standardError = standardError;
 exports.listOf = listOf;
 exports.pictureOf = pictureOf;
 exports.redactPictures = redactPictures;
+exports.playerState = playerState;
 /** `family.command`: a lower-case family and a camelCase command. */
 exports.STANDARD_RE = /^[a-z][a-z0-9]*\.[a-z][A-Za-z0-9]*$/;
 /** How long the commands of an instance are trusted before `help` is asked again. */
@@ -267,5 +268,31 @@ function redactPictures(value, depth = 0) {
             : value.map(v => redactPictures(v, depth + 1));
     }
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactPictures(v, depth + 1)]));
+}
+/** Roles of the states that control a player, the best one first. */
+const PLAYER_ROLES = {
+    pause: ['media.pause', 'button.pause', 'media.stop', 'button.stop'],
+    next: ['media.next', 'button.next'],
+    previous: ['media.prev', 'button.prev'],
+    volume: ['level.volume'],
+};
+/**
+ * The state that controls a player of `media.getPlayers`: pause, next, previous and volume need no command (`HELP.md`,
+ * rule 10). It is a writable one with the role and the id of the player as a part of its own id. Null when the adapter
+ * has none.
+ *
+ * @param states the states of the instance
+ * @param playerId id of the player
+ * @param action what to do; a player without a pause is stopped
+ */
+function playerState(states, playerId, action) {
+    const own = states.filter(o => o.common?.write !== false && o._id.includes(`.${playerId}.`));
+    for (const role of PLAYER_ROLES[action]) {
+        const state = own.find(o => o.common.role === role);
+        if (state) {
+            return state;
+        }
+    }
+    return null;
 }
 //# sourceMappingURL=standards.js.map

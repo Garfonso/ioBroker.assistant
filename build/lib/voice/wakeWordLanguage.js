@@ -45,18 +45,30 @@ function wakeWordLookupKey(name) {
 }
 /**
  * The request without the wake word at its start: "Alexa, schalt das Licht an", said into a microphone that was open
- * already. The rules would take the word for a device of its own ("Alexa TV"). Only in front of a punctuation mark:
- * "Alexa TV an" names the device.
+ * already. The rules would take the word for a device of its own ("Alexa TV"). Speech recognition does not always
+ * write the comma, so without one only the name of a device with at most one more word keeps it: "Alexa TV an".
  *
  * @param text - What was said
  * @param wakeWords - Phrases or ids of the wake words of the satellite
+ * @param deviceNames - Names of the devices
  */
-function withoutWakeWord(text, wakeWords) {
-    const start = /^([^,.!?;:]+)[,.!?;:]+\s*(?=[\p{L}\p{N}])/u.exec(text);
-    const said = start ? wakeWordKey(start[1]) : '';
-    return start && said && wakeWords.some(word => wakeWordLookupKey(word) === said)
-        ? text.slice(start[0].length)
-        : text;
+function withoutWakeWord(text, wakeWords, deviceNames = []) {
+    const words = text.trim().split(/\s+/);
+    for (let n = 1; n < words.length && n <= 4; n++) {
+        const said = wakeWordKey(words.slice(0, n).join(' '));
+        if (!said || !wakeWords.some(word => wakeWordLookupKey(word) === said)) {
+            continue;
+        }
+        const isDevice = !/[,.!?;:]$/.test(words[n - 1]) &&
+            deviceNames.some(name => {
+                const length = name.trim().split(/\s+/).length;
+                return (length > n &&
+                    words.length - length <= 1 &&
+                    wakeWordKey(words.slice(0, length).join(' ')) === wakeWordKey(name));
+            });
+        return isDevice ? text : words.slice(n).join(' ');
+    }
+    return text;
 }
 /**
  * The table of the settings as a map key ({@link wakeWordLookupKey}) → language and purpose. Rows without a wake word,

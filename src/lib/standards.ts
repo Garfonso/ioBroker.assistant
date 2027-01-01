@@ -328,3 +328,36 @@ export function redactPictures(value: unknown, depth = 0): unknown {
     }
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactPictures(v, depth + 1)]));
 }
+
+/** Roles of the states that control a player, the best one first. */
+const PLAYER_ROLES = {
+    pause: ['media.pause', 'button.pause', 'media.stop', 'button.stop'],
+    next: ['media.next', 'button.next'],
+    previous: ['media.prev', 'button.prev'],
+    volume: ['level.volume'],
+};
+export type PlayerAction = keyof typeof PLAYER_ROLES;
+
+/**
+ * The state that controls a player of `media.getPlayers`: pause, next, previous and volume need no command (`HELP.md`,
+ * rule 10). It is a writable one with the role and the id of the player as a part of its own id. Null when the adapter
+ * has none.
+ *
+ * @param states the states of the instance
+ * @param playerId id of the player
+ * @param action what to do; a player without a pause is stopped
+ */
+export function playerState(
+    states: ioBroker.StateObject[],
+    playerId: string,
+    action: PlayerAction,
+): ioBroker.StateObject | null {
+    const own = states.filter(o => o.common?.write !== false && o._id.includes(`.${playerId}.`));
+    for (const role of PLAYER_ROLES[action]) {
+        const state = own.find(o => o.common.role === role);
+        if (state) {
+            return state;
+        }
+    }
+    return null;
+}

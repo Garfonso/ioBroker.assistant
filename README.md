@@ -240,6 +240,7 @@ train it twice.
 ### **WORK IN PROGRESS**
 * (@Garfonso) A rain sensor can be selected in the settings: "Is it raining?" is answered from it, without an LLM
 * (@Garfonso) The reply of a routine can contain the values of states: `{0_userdata.0.text}`
+* (@Garfonso) Radio stations of another adapter (webradio) are played without an LLM: "play WDR 2", "play radio Bob", "play radio" for the last one, and "radio off" stops it
 * (@Garfonso) A question about a door or window contact is answered with "open" or "closed" instead of "on" or "off"
 * (@Garfonso) The shopping list of another adapter: "put milk on the shopping list", "what is on the shopping list?", for every adapter with the shared `list` commands (`HELP.md`)
 * (@Garfonso) The room of a satellite is used: "light on" switches the light in this room, and the LLM knows the room too

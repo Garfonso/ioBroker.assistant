@@ -1147,10 +1147,7 @@ class Assistant extends adapter_core_1.Adapter {
         this.setStateAsync('text.request', { val: question, ack: true }).catch(() => { });
         this.setQuerySource(source);
         this.log.info(`Voice Q (${source}): ${question}`);
-        question = (0, wakeWordLanguage_1.withoutWakeWord)(question, [
-            ...(this.activeWakeWords.get(source) ?? []),
-            ...(origin.wakeWord ? [origin.wakeWord] : []),
-        ]);
+        question = (0, wakeWordLanguage_1.withoutWakeWord)(question, [...(this.activeWakeWords.get(source) ?? []), ...(origin.wakeWord ? [origin.wakeWord] : [])], [...this.lastNluDevices.values()].flatMap(last => last.model.devices.map(device => device.name)));
         const answer = await this.answer(question, source, { satellite: source, ...origin });
         this.log.info(`Voice A (${source}): ${answer}`);
         this.setStateAsync('text.response', { val: answer, ack: true }).catch(() => { });
@@ -4855,17 +4852,28 @@ class Assistant extends adapter_core_1.Adapter {
         const guessed = music?.guess && musicService === 'spotify' ? music : null;
         if (music && musicService && !music.guess) {
             const what = `${music.kind} "${music.query}"${music.artist ? ` by "${music.artist}"` : ''}`;
-            this.log.info(`Music request understood locally: ${what} on ${musicService} (source='${source}').`);
-            this.journal?.note({ tier: 'nlu', detail: `music ${musicService} ${music.kind}` });
+            const where = music.kind === 'radio' ? 'another adapter' : musicService;
+            this.log.info(`Music request understood locally: ${what} on ${where} (source='${source}').`);
+            this.journal?.note({
+                tier: 'nlu',
+                detail: music.kind === 'radio' ? 'music radio' : `music ${musicService} ${music.kind}`,
+            });
             const start = Date.now();
             const res = await this.playMusicRequest(music, music.player, musicService);
             this.journal?.step({
                 stage: 'music',
-                title: `Music ${what}${music.player ? ` on "${music.player}"` : ''} (${musicService})`,
+                title: `Music ${what}${music.player ? ` on "${music.player}"` : ''} (${where})`,
                 ms: Date.now() - start,
                 data: { parsed: music, result: res },
             });
             return res.text;
+        }
+        const stop = this.musicPlayers.some(p => p.standard) ? (0, music_1.parseMusicStop)(question, this.musicPlayers) : null;
+        const stopped = stop ? await this.stopMusic(stop.player) : null;
+        if (stopped !== null) {
+            this.journal?.note({ tier: 'nlu', detail: 'music stop' });
+            this.journal?.step({ stage: 'music', title: 'Music stopped' });
+            return stopped;
         }
         if (this.musicPlayers.length && !guessed) {
             this.journal?.step({ stage: 'music', title: 'Not a music command' });
@@ -4927,15 +4935,22 @@ class Assistant extends adapter_core_1.Adapter {
      */
     async playGuessedMusic(music, source) {
         const start = Date.now();
-        const req = { ...music, strict: true };
-        const res = await this.playMusicRequest(req, music.player, 'spotify');
+        let req = { ...music, strict: true };
+        let res = await this.playMusicRequest(req, music.player, 'spotify');
+        if (res.reason === 'NOT_FOUND' &&
+            this.musicPlayers.some(p => !p.standard) &&
+            this.musicPlayers.some(p => p.standard)) {
+            // "spiel WDR 2": nothing at Spotify, but maybe a station of another adapter
+            req = { ...req, kind: 'radio' };
+            res = await this.playMusicRequest(req, music.player, 'spotify');
+        }
         // taken only when something is named like it; a satellite without a player first has to show that it is music
         let taken = res.ok || typeof res.uri === 'string';
         if (!taken && res.reason === 'NO_PLAYER_HERE') {
             const probe = this.musicPlayers[0];
             try {
                 taken =
-                    (await (0, music_1.searchMusic)(req, (command, message) => this.askMusicOf(probe, command, message))).length > 0;
+                    (await (0, music_1.searchMusic)(req, (command, message) => this.askMusicOf(probe, command, message), probe.standard)).length > 0;
             }
             catch {
                 taken = false;
@@ -4953,7 +4968,7 @@ class Assistant extends adapter_core_1.Adapter {
             return null;
         }
         this.log.info(`Music request guessed locally: "${music.query}" (source='${source}').`);
-        this.journal?.note({ tier: 'nlu', detail: 'music spotify auto' });
+        this.journal?.note({ tier: 'nlu', detail: res.kind === 'radio' ? 'music radio' : 'music spotify auto' });
         return res.text;
     }
     /**
@@ -8172,6 +8187,10 @@ class Assistant extends adapter_core_1.Adapter {
     /** The service a parsed request goes to; null when that service has no player (the request goes on). */
     musicServiceFor(cmd) {
         const service = cmd.service || this.musicServiceForPlayer(cmd.player);
+        if (cmd.kind === 'radio') {
+            // spotify-premium has no stations
+            return service === 'spotify' && this.musicPlayers.some(p => p.standard) ? service : null;
+        }
         const players = service === 'spotify' ? this.musicPlayers : this.youtubePlayers;
         return players.length ? service : null;
     }
@@ -8201,18 +8220,110 @@ class Assistant extends adapter_core_1.Adapter {
             ? this.askMusicStandard(player.instance, command, message)
             : this.askSpotify(player.instance, command, message);
     }
-    /** Find something on Spotify and play it on a music player. */
-    async playSpotify(req, playerName) {
-        const lang = this.answerLanguage();
+    /** The tool `music_player` for a player of another adapter. */
+    async standardPlayerAction(player, action, volume) {
+        const now = await this.standardPlayerNow(player);
+        if (!now) {
+            return { ok: false, error: `${player.instance} does not list the player "${player.name}"` };
+        }
+        if (action === 'status') {
+            const cmd = this.standards?.commandOf(player.instance, 'media.nowPlaying');
+            const answer = cmd ? await this.askStandard(cmd, { device: now.id }) : { playing: now.playing };
+            const err = (0, standards_1.standardError)(answer);
+            return err
+                ? { ok: false, error: err.error }
+                : { ok: true, data: { player: player.name, ...answer } };
+        }
+        if (!this.config.allowWriteStates) {
+            return { ok: false, error: 'device control is disabled in the settings' };
+        }
+        if (action === 'play') {
+            const err = (0, standards_1.standardError)(await this.askMusicStandard(player.instance, 'play', { device: now.id }));
+            return err ? { ok: false, error: err.error } : { ok: true, data: { player: player.name, play: true } };
+        }
+        if (action !== 'pause' && action !== 'next' && action !== 'previous' && action !== 'volume') {
+            return { ok: false, error: `unknown action '${action}'` };
+        }
+        if (action === 'volume' && !Number.isFinite(volume)) {
+            return { ok: false, error: 'volume 0-100 needed' };
+        }
+        const level = Math.min(100, Math.max(0, Math.round(volume)));
+        return (await this.controlStandardPlayer(player.instance, now.id, action, level))
+            ? { ok: true, data: { player: player.name, [action]: action === 'volume' ? level : true } }
+            : { ok: false, error: `${player.instance} has no state for '${action}' of "${player.name}"` };
+    }
+    /** Where the request was asked, to find the player of that place. */
+    musicHere() {
         const origin = this.requestOrigin.getStore();
-        // without a named player the device that was spoken to plays
-        const player = (0, music_1.playerFor)(this.musicPlayers, playerName, {
+        return {
             satellite: origin?.satellite || '',
             names: origin?.source ? [origin.source] : [],
             room: origin?.room || '',
-        });
+        };
+    }
+    /**
+     * "Radio aus", "stop the music": stops the player of another adapter that plays — the named one, else the one of
+     * the satellite, without a satellite the only one. Null when it does not play: the words may mean a device.
+     */
+    async stopMusic(wanted) {
+        const players = this.musicPlayers.filter(p => p.standard);
+        const here = this.musicHere();
+        const one = wanted || here.satellite ? (0, music_1.playerFor)(players, wanted, here) : null;
+        if (!one && (wanted || here.satellite)) {
+            return null;
+        }
+        const playing = [];
+        for (const player of one ? [one] : players) {
+            const now = await this.standardPlayerNow(player);
+            if (now?.playing && !playing.some(p => p.id === now.id && p.player.instance === player.instance)) {
+                playing.push({ player, id: now.id });
+            }
+        }
+        if (playing.length !== 1) {
+            return null;
+        }
+        const lang = this.answerLanguage();
+        if (!this.config.allowWriteStates) {
+            return (0, music_1.musicReply)(lang, 'noControl');
+        }
+        const [{ player, id }] = playing;
+        if (!(await this.controlStandardPlayer(player.instance, id, 'pause'))) {
+            return null;
+        }
+        this.log.info(`Music: stopped on ${player.name} (${player.instance}).`);
+        return lang === 'ru' ? 'Хорошо.' : lang === 'de' ? 'Ok.' : 'Okay.';
+    }
+    /** A player of another adapter as `media.getPlayers` lists it now: its id and whether it plays. */
+    async standardPlayerNow(player) {
+        const getPlayers = this.standards?.commandOf(player.instance, 'media.getPlayers');
+        const list = getPlayers ? (0, standards_1.listOf)(await this.askStandard(getPlayers, {}), 'players') : [];
+        const found = player.device
+            ? list.find(p => p.id === player.device || (0, youtube_1.fold)(p.name) === (0, youtube_1.fold)(player.device))
+            : list.length === 1
+                ? list[0]
+                : list.find(p => p.raw.playing === true);
+        return found ? { id: found.id, playing: (found.raw.playing ?? found.raw.active) === true } : null;
+    }
+    /** Write the state that controls a player of another adapter; false when it has none. */
+    async controlStandardPlayer(instance, playerId, action, volume = 0) {
+        const states = await this.getForeignObjectsAsync(`${instance}.*`, 'state').catch(() => ({}));
+        const state = (0, standards_1.playerState)(Object.values(states), playerId, action);
+        if (!state) {
+            return false;
+        }
+        const value = action !== 'volume' ? true : state.common.max === 1 ? volume / 100 : volume;
+        await this.setForeignStateAsync(state._id, { val: value, ack: false });
+        this.journal?.stateAccess('set_state', { id: state._id, value });
+        return true;
+    }
+    /** Find something on Spotify and play it on a music player. */
+    async playSpotify(req, playerName) {
+        const lang = this.answerLanguage();
+        const players = req.kind === 'radio' ? this.musicPlayers.filter(p => p.standard) : this.musicPlayers;
+        // without a named player the device that was spoken to plays
+        const player = (0, music_1.playerFor)(players, playerName, this.musicHere());
         if (!player) {
-            const names = this.musicPlayers.map(p => p.name).join(', ');
+            const names = players.map(p => p.name).join(', ');
             return playerName?.trim()
                 ? { ok: false, text: (0, music_1.musicReply)(lang, 'unknownPlayer', { query: playerName, names }) }
                 : { ok: false, reason: 'NO_PLAYER_HERE', text: (0, music_1.musicReply)(lang, 'notHere', { names }) };
@@ -8879,11 +8990,14 @@ class Assistant extends adapter_core_1.Adapter {
     buildMusicTools() {
         const names = this.musicPlayers.map((p, i) => (i === 0 ? `${p.name} (default)` : p.name)).join(', ');
         const tvs = this.youtubePlayers.map(p => p.name).join(', ');
+        const radio = this.musicPlayers.some(p => p.standard);
+        const source = this.musicPlayers.every(p => p.standard) ? 'the music adapter' : 'Spotify';
         const onTv = tvs ? `On a TV (${tvs}) the song is searched and played on YouTube instead. ` : '';
         const play = {
             name: 'play_music',
-            description: 'Play music from Spotify: finds a song, album, artist or playlist (also the playlists of the user) ' +
-                'and plays it on a Spotify Connect device. Use this for every "play the song …", "spiel … von …", ' +
+            description: `Play music from ${source}: finds a song, album, artist or playlist (also the playlists of the user)` +
+                `${radio ? ' or a radio station by its name ("spiel WDR 2": kind radio)' : ''} ` +
+                'and plays it on a player. Use this for every "play the song …", "spiel … von …", ' +
                 `"put on some …". Give the title as query and the artist separately. ${onTv}` +
                 'The reply text of the result can be said as is; otherResults are the next hits, offer them if the ' +
                 'user says it was the wrong one (pass the uri as query to play one).',
@@ -8892,12 +9006,12 @@ class Assistant extends adapter_core_1.Adapter {
                 properties: {
                     query: {
                         type: 'string',
-                        description: 'Title of the song/album, name of the playlist or artist, or a spotify: uri',
+                        description: `Title of the song/album, name of the playlist${radio ? ', radio station' : ''} or artist, or a spotify: uri`,
                     },
                     artist: { type: 'string', description: 'The artist of a song or album, if said' },
                     kind: {
                         type: 'string',
-                        enum: ['track', 'album', 'artist', 'playlist'],
+                        enum: ['track', 'album', 'artist', 'playlist', ...(radio ? ['radio'] : [])],
                         description: 'Leave it out if the user did not say: an artist/playlist/album of that name wins, else songs',
                     },
                     player: {
@@ -8919,9 +9033,9 @@ class Assistant extends adapter_core_1.Adapter {
         };
         const control = {
             name: 'music_player',
-            description: 'Control Spotify or ask what it plays: action play (resume), pause, next, previous, volume (with ' +
-                '"volume" 0-100) or status (song, artist, album, playlist, device, volume). Acts on the Spotify ' +
-                'device that is active.',
+            description: 'Control the music or ask what plays: action play (resume), pause, next, previous, volume (with ' +
+                '"volume" 0-100) or status (song, artist, album, playlist or station, device, volume). At Spotify it ' +
+                'acts on the device that is active.',
             parameters: {
                 type: 'object',
                 properties: {
@@ -8942,6 +9056,9 @@ class Assistant extends adapter_core_1.Adapter {
                     return JSON.stringify({ ok: false, error: `${ns} is not running` });
                 }
                 const action = typeof args.action === 'string' ? args.action : '';
+                if (player.standard) {
+                    return JSON.stringify(await this.standardPlayerAction(player, action, Number(args.volume)));
+                }
                 if (action === 'status') {
                     const states = await this.getForeignStatesAsync(`${ns}.player.*`).catch(() => ({}));
                     const val = (id) => states[`${ns}.player.${id}`]?.val ?? null;
