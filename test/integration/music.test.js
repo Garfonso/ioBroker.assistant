@@ -709,6 +709,13 @@ test('playMusic: a station on a player of another adapter, by its name alone or 
     assert.deepEqual(calls.at(-1), { command: 'play', uri: 'wdr_2', device: 'bad' });
     ({ res } = await play({ kind: 'auto', query: 'WDR zwei', strict: true }));
     assert.equal(res.hit.uri, 'wdr_2');
+    // "WDR zwei" as the speech recognition wrote it (field reports 2027-01-01 and -02)
+    for (const query of ['wieder R2', 'wie DR2', 'wieder zwei']) {
+        ({ res } = await play({ kind: 'auto', query, strict: true }));
+        assert.equal(res.hit?.uri, 'wdr_2', query);
+    }
+    ({ res } = await play({ kind: 'auto', query: 'wieder drei', strict: true }));
+    assert.equal(res.reason, 'NOT_FOUND', 'no WDR 3 there');
     ({ res } = await play({ kind: 'auto', query: 'mit dem Hund', strict: true }));
     assert.equal(res.reason, 'NOT_FOUND');
     ({ res } = await play({ kind: 'auto', query: 'WDR 2', strict: true }, [STATIONS[0]]));
