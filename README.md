@@ -250,7 +250,8 @@ train it twice.
 * (@Garfonso) A short word after the wake word ("stop", "halt") is no longer dropped as a click
 * (@Garfonso) A timer gets its name also without "for" ("timer pasta 10 minutes"), and one without a name is called by its duration
 * (@Garfonso) "Cancel the 10 minute timer" cancels only that one, and with several timers running "cancel the timer" asks which one
-* (@Garfonso) "Stop" also arrives when an ESPHome satellite ends the recording by itself at its own stop word
+* (@Garfonso) "Stop" also arrives when an ESPHome satellite ends the recording by itself at its own stop word, or when it follows the wake word without a pause
+* (@Garfonso) The request journal shows a ring that was stopped on the device, and requests the speech recognition returned no text for
 
 ### 1.24.0 (2026-12-27)
 * (@GermanBluefox) The passwords and encryption keys of the ESPHome satellites are stored encrypted (needs js-controller 7.0.7)
