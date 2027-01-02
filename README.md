@@ -239,6 +239,7 @@ train it twice.
 -->
 ### **WORK IN PROGRESS**
 * (@Garfonso) A question about a door or window contact is answered with "open" or "closed" instead of "on" or "off"
+* (@Garfonso) The recording of the wake word itself can be kept, to find false wakes and to train a better model ("Wake word recordings to keep"; for devices with `linux-voice-assistant-cpp`)
 
 ### 1.24.0 (2026-12-27)
 * (@GermanBluefox) The passwords and encryption keys of the ESPHome satellites are stored encrypted (needs js-controller 7.0.7)

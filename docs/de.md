@@ -744,6 +744,15 @@ Zwei Dinge laufen hier anders:
   also wieder ausschalten. Auch ohne Aufnahmen zeigen die Anfrage-Details im Chat-Reiter den Pegelverlauf
   (RMS pro 100 ms), wo die Sprache begann und warum die Aufnahme endete — genug, um zu sehen, ob eine
   Anfrage abgeschnitten wurde.
+- **Aufnahmen des Wake-Words.** Steht **Aufnahmen des Wake-Words behalten (Anzahl)** über 0, speichert der Adapter jedes
+  Wake-Word als WAV plus JSON unter Admin → Dateien → `assistant.0/wake-recordings`: 1,5 Sekunden vor der Erkennung und
+  eine halbe danach, mit der Bewertung des Modells und dem, was daraus wurde (`request` mit Text, `no-speech`,
+  `empty-stt`, `silence` oder `stopped`). So sieht man, was einen Satelliten fälschlich weckt, und genau das braucht das
+  Training eines besseren Modells. Nur die neuesten bleiben; in einen Unterordner verschobene Dateien (z. B.
+  `wake-recordings/falsch`) bleiben erhalten. Das Gerät muss diesen Ton schicken können (`linux-voice-assistant-cpp`, in
+  der Firmware ab 12/2026); es spielt dann keinen Ton nach dem Wake-Word, nur die LED zeigt, dass es zuhört. Solange der
+  Lautsprecher selbst etwas spielt, gibt es keine Aufnahme. Die Dateien enthalten Stimmen aus dem Raum: Alle dort
+  sollten es wissen und einverstanden sein.
 - **Die gesprochene Antwort wird geholt, nicht geschickt.** Das Gerät spielt eine URL ab, deshalb betreibt
   der Adapter einen kleinen HTTP-Server (**Port des Medien-Servers**, Standard `8099`), der jeden Clip ein paar
   Minuten lang ausliefert. Er muss **vom Gerät aus** erreichbar sein; die Adresse wird automatisch aus der

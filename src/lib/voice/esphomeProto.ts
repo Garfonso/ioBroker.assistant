@@ -178,6 +178,13 @@ export interface VoiceAssistantRequestMsg {
     getFlags(): number;
     getWakeWordPhrase(): string;
 }
+/** Fields of `VoiceAssistantRequest` that are newer than the generated classes (API of 2026-12). */
+export interface WakeWordAudio {
+    /** `wake_word_audio_bytes`: how much audio from before the detection the stream starts with. */
+    bytes: number;
+    /** `wake_word_probability` of the model; 0 = not reported. */
+    probability: number;
+}
 export interface VoiceAssistantAudio {
     getData_asU8(): Uint8Array;
     getEnd(): boolean;
@@ -360,6 +367,60 @@ export interface DecodedFrame {
     message: unknown;
     /** Set when a known message failed to deserialise. */
     error: Error | null;
+    /** The payload as received, for fields the generated classes do not know. */
+    payload: Uint8Array;
+}
+
+/**
+ * The wake word fields of a `VoiceAssistantRequest`, which the generated class skips as unknown.
+ *
+ * @param payload the payload of the message
+ */
+export function wakeWordAudioOf(payload: Uint8Array): WakeWordAudio {
+    const buf = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+    const found: WakeWordAudio = { bytes: 0, probability: 0 };
+    let offset = 0;
+    while (offset < buf.length) {
+        const tag = readVarint(buf, offset);
+        if (!tag) {
+            break;
+        }
+        const field = tag.value >>> 3;
+        offset = tag.offset;
+        switch (tag.value & 7) {
+            case 0: {
+                const value = readVarint(buf, offset);
+                if (!value) {
+                    return found;
+                }
+                if (field === 7) {
+                    found.bytes = value.value;
+                }
+                offset = value.offset;
+                break;
+            }
+            case 1:
+                offset += 8;
+                break;
+            case 2: {
+                const length = readVarint(buf, offset);
+                if (!length) {
+                    return found;
+                }
+                offset = length.offset + length.value;
+                break;
+            }
+            case 5:
+                if (field === 8 && offset + 4 <= buf.length) {
+                    found.probability = buf.readFloatLE(offset);
+                }
+                offset += 4;
+                break;
+            default:
+                return found; // groups: not used by this API
+        }
+    }
+    return found;
 }
 
 /** Deserialise the payload of one message by its wire id (unknown id → `name`/`message` null). */
@@ -375,7 +436,7 @@ export function decodeMessage(id: number, payload: Uint8Array): DecodedFrame {
             error = e as Error;
         }
     }
-    return { id, name, message, error };
+    return { id, name, message, error, payload };
 }
 
 /**

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {
     CaptureStore,
     CAPTURE_DIR,
+    WAKE_DIR,
     captureBaseName,
     levelProfile,
 } = require('../../build/lib/voice/captures.js');
@@ -18,7 +19,10 @@ function memoryFiles() {
             files.set(path, data);
         },
         list: async dir =>
-            [...files.keys()].filter(p => p.startsWith(`${dir}/`)).map(p => p.slice(dir.length + 1)),
+            [...files.keys()]
+                .filter(p => p.startsWith(`${dir}/`))
+                .map(p => p.slice(dir.length + 1))
+                .filter(name => !name.includes('/')), // like the adapter: only files directly in the folder
         remove: async path => {
             files.delete(path);
         },
@@ -129,4 +133,38 @@ test('a failing write rejects that save but does not block the next one', async 
     await assert.rejects(store.save(capture(), new Date(2026, 10, 3, 3, 0, 0)), /disk full/);
     const path = await store.save(capture(), new Date(2026, 10, 3, 3, 0, 1));
     assert.ok(mem.files.has(path));
+});
+
+test('wake words are kept apart from the dropped recordings, with a limit of their own', async () => {
+    const storage = memoryFiles();
+    const store = new CaptureStore(storage, 1, 2);
+    const wake = {
+        device: 'speaker',
+        room: 'Salon',
+        wakeWord: 'Hey Jarvis',
+        probability: 0.98765,
+        outcome: 'request',
+        request: 'turn on the light',
+        pcm: tone(2000, 1000),
+        sampleRate: 16000,
+        detectedMs: 1500,
+    };
+    await store.save(capture(), new Date(2026, 10, 3, 8, 0, 0));
+    storage.files.set(`${WAKE_DIR}/false/2020-01-01_old.wav`, Buffer.alloc(0));
+    for (let i = 0; i < 3; i++) {
+        await store.saveWake({ ...wake, outcome: i ? 'no-speech' : 'request' }, new Date(2026, 10, 3, 9, 0, i));
+    }
+    const names = [...storage.files.keys()].filter(n => n.startsWith(`${WAKE_DIR}/`)).sort();
+    assert.deepEqual(names, [
+        `${WAKE_DIR}/2026-11-03_09-00-01-000_speaker_Hey_Jarvis_no-speech.json`,
+        `${WAKE_DIR}/2026-11-03_09-00-01-000_speaker_Hey_Jarvis_no-speech.wav`,
+        `${WAKE_DIR}/2026-11-03_09-00-02-000_speaker_Hey_Jarvis_no-speech.json`,
+        `${WAKE_DIR}/2026-11-03_09-00-02-000_speaker_Hey_Jarvis_no-speech.wav`,
+        `${WAKE_DIR}/false/2020-01-01_old.wav`,
+    ]);
+    const info = JSON.parse(storage.files.get(names[0]));
+    assert.equal(info.probability, 0.988);
+    assert.equal(info.detectedMs, 1500);
+    assert.equal(info.seconds, 2);
+    assert.equal([...storage.files.keys()].filter(n => n.startsWith(`${CAPTURE_DIR}/`)).length, 2, 'not touched');
 });
