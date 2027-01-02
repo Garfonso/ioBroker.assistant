@@ -520,7 +520,14 @@ export interface EsphomeSatellitesOptions {
     /** Somebody spoke, but the speech recognition returned no text (for the request journal). */
     onNotUnderstood?: (
         device: string,
-        origin: { room: string; wakeWord: string; sttMs: number; audioMs: number },
+        origin: {
+            room: string;
+            wakeWord: string;
+            sttMs: number;
+            audioMs: number;
+            /** the device ended the recording: a tap, or it heard its stop word */
+            byDevice?: boolean;
+        },
     ) => void;
     /**
      * Language of a wake word ('' = not set, `language` applies). A wake word starts a conversation in its language:
@@ -1946,8 +1953,20 @@ class EsphomeConnection {
     private async answerStopWord(capture: Capture): Promise<void> {
         const pcm = Buffer.concat(capture.chunks);
         const { speechStartMs, endLevel } = capture.detector.report();
-        if (capture.detector.longestSoundMs <= 0) {
-            return; // a tap, nothing was said
+        const notUnderstood = (sttMs: number): void => {
+            this.discard(capture, pcm, 'device-stop', { ...capture.detector.report(), end: 'stream' });
+            this.opts.onNotUnderstood?.(this.deviceName, {
+                room: this.room,
+                wakeWord: capture.wakeWord,
+                sttMs,
+                audioMs: Math.round((pcm.length / 2 / MIC_SAMPLE_RATE) * 1000),
+                byDevice: true,
+            });
+        };
+        // The word can lie in the time of the chirp as well, which the detector does not look at.
+        if (capture.detector.longestSoundMs <= 0 && !capture.detector.leadInSpeech) {
+            notUnderstood(0); // a tap, nothing was said
+            return;
         }
         const run = this.run;
         try {
@@ -1958,7 +1977,14 @@ class EsphomeConnection {
             const text = (
                 await this.opts.stt.transcribe(Buffer.concat([speech.pcm, tail]), MIC_SAMPLE_RATE, language)
             ).trim();
-            if (run !== this.run || !isStopCommand(text)) {
+            if (run !== this.run) {
+                return;
+            }
+            if (!isStopCommand(text)) {
+                this.opts.log.info(
+                    `ESPHome ${this.deviceName}: the device ended the recording, no stop word recognised ("${text}")`,
+                );
+                notUnderstood(Date.now() - startedAt);
                 return;
             }
             this.opts.log.info(
