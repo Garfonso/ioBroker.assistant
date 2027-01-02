@@ -1580,8 +1580,20 @@ class EsphomeConnection {
     async answerStopWord(capture) {
         const pcm = Buffer.concat(capture.chunks);
         const { speechStartMs, endLevel } = capture.detector.report();
-        if (capture.detector.longestSoundMs <= 0) {
-            return; // a tap, nothing was said
+        const notUnderstood = (sttMs) => {
+            this.discard(capture, pcm, 'device-stop', { ...capture.detector.report(), end: 'stream' });
+            this.opts.onNotUnderstood?.(this.deviceName, {
+                room: this.room,
+                wakeWord: capture.wakeWord,
+                sttMs,
+                audioMs: Math.round((pcm.length / 2 / MIC_SAMPLE_RATE) * 1000),
+                byDevice: true,
+            });
+        };
+        // The word can lie in the time of the chirp as well, which the detector does not look at.
+        if (capture.detector.longestSoundMs <= 0 && !capture.detector.leadInSpeech) {
+            notUnderstood(0); // a tap, nothing was said
+            return;
         }
         const run = this.run;
         try {
@@ -1590,7 +1602,12 @@ class EsphomeConnection {
             const startedAt = Date.now();
             const language = this.speechLanguage();
             const text = (await this.opts.stt.transcribe(Buffer.concat([speech.pcm, tail]), MIC_SAMPLE_RATE, language)).trim();
-            if (run !== this.run || !(0, nlu_1.isStopCommand)(text)) {
+            if (run !== this.run) {
+                return;
+            }
+            if (!(0, nlu_1.isStopCommand)(text)) {
+                this.opts.log.info(`ESPHome ${this.deviceName}: the device ended the recording, no stop word recognised ("${text}")`);
+                notUnderstood(Date.now() - startedAt);
                 return;
             }
             this.opts.log.info(`Voice Q (${this.deviceName}): ${text} (the device ended the recording at its stop word)`);

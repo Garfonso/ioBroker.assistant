@@ -972,7 +972,9 @@ class Assistant extends adapter_core_1.Adapter {
                 button: origin.button,
             }),
             onSpoken: (device, info) => this.reportSpoken(device, info),
-            onNotUnderstood: (device, origin) => this.journalNote(device, { transport: 'esphome', ...origin }, { en: '(not understood)', de: '(nicht verstanden)', ru: '(не расслышала)' }, 'none', 'no text from the speech recognition'),
+            onNotUnderstood: (device, { byDevice, ...origin }) => this.journalNote(device, { transport: 'esphome', ...origin }, byDevice
+                ? { en: '(ended on the device)', de: '(am Gerät abgebrochen)', ru: '(прервано на устройстве)' }
+                : { en: '(not understood)', de: '(nicht verstanden)', ru: '(не расслышала)' }, 'none', byDevice ? 'a tap or the stop word of the device' : 'no text from the speech recognition'),
             getHints: language => this.buildSttHints(language),
             wakeWordLanguage: wakeLanguages.size
                 ? (phrase, config) => (0, wakeWordLanguage_1.wakeWordLanguage)(wakeLanguages, phrase, config?.available)
