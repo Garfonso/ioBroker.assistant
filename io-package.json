@@ -288,6 +288,7 @@
     "esphomeMediaHost": "",
     "esphomeSilenceMs": 900,
     "esphomeSaveCaptures": false,
+    "esphomeKeepWakeWords": 0,
     "esphomeFollowAddress": true,
     "voiceLanguage": "",
     "voiceApiKey": "",

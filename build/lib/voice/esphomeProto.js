@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.registrySize = exports.pb = void 0;
 exports.messageIdOf = messageIdOf;
 exports.encode = encode;
+exports.wakeWordAudioOf = wakeWordAudioOf;
 exports.decodeMessage = decodeMessage;
 exports.decode = decode;
 /**
@@ -171,6 +172,57 @@ function encode(message) {
     const payload = Buffer.from(message.serializeBinary());
     return Buffer.concat([Buffer.from([0, ...encodeVarint(payload.length), ...encodeVarint(id)]), payload]);
 }
+/**
+ * The wake word fields of a `VoiceAssistantRequest`, which the generated class skips as unknown.
+ *
+ * @param payload the payload of the message
+ */
+function wakeWordAudioOf(payload) {
+    const buf = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+    const found = { bytes: 0, probability: 0 };
+    let offset = 0;
+    while (offset < buf.length) {
+        const tag = readVarint(buf, offset);
+        if (!tag) {
+            break;
+        }
+        const field = tag.value >>> 3;
+        offset = tag.offset;
+        switch (tag.value & 7) {
+            case 0: {
+                const value = readVarint(buf, offset);
+                if (!value) {
+                    return found;
+                }
+                if (field === 7) {
+                    found.bytes = value.value;
+                }
+                offset = value.offset;
+                break;
+            }
+            case 1:
+                offset += 8;
+                break;
+            case 2: {
+                const length = readVarint(buf, offset);
+                if (!length) {
+                    return found;
+                }
+                offset = length.offset + length.value;
+                break;
+            }
+            case 5:
+                if (field === 8 && offset + 4 <= buf.length) {
+                    found.probability = buf.readFloatLE(offset);
+                }
+                offset += 4;
+                break;
+            default:
+                return found; // groups: not used by this API
+        }
+    }
+    return found;
+}
 /** Deserialise the payload of one message by its wire id (unknown id → `name`/`message` null). */
 function decodeMessage(id, payload) {
     const name = idToName.get(id) ?? null;
@@ -185,7 +237,7 @@ function decodeMessage(id, payload) {
             error = e;
         }
     }
-    return { id, name, message, error };
+    return { id, name, message, error, payload };
 }
 /**
  * Pull every complete frame out of `buffer`. Returns the frames plus the unconsumed tail; the input is

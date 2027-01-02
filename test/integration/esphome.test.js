@@ -613,13 +613,30 @@ function fakeDevice({
          * microphone after a reply with continue_conversation too. The microphone hears only the room, or with
          * `speech` the chirp and speech like after a wake word.
          */
-        state.startPipeline = (phrase = '', speech = false, flags = 0) => {
+        state.startPipeline = (phrase = '', speech = false, flags = 0, wakeMs = 0) => {
             elapsed = speech ? 0 : chirpMs + pauseMs + speechMs;
+            if (wakeMs) {
+                // the audio from before the wake word; 400 ms of it come in any case
+                elapsed = 400 - wakeMs;
+            }
             speakFrom = -1;
             const m = new pb.VoiceAssistantRequest();
             m.setStart(true);
             m.setFlags(flags);
             m.setWakeWordPhrase(phrase);
+            if (wakeMs) {
+                // wake_word_id (6), wake_word_audio_bytes (7), wake_word_probability (8), wake_word_audio_bytes2 (10):
+                // newer than the generated classes
+                const varint = n => (n > 127 ? [(n & 127) | 128, ...varint(n >>> 7)] : [n]);
+                const score = Buffer.alloc(4);
+                score.writeFloatLE(0.97);
+                const bytes = varint(wakeMs * 32);
+                const extra = [0x32, 5, ...Buffer.from('alexa'), 0x38, ...bytes, 0x45, ...score, 0x50, ...bytes];
+                const payload = Buffer.concat([m.serializeBinary(), Buffer.from(extra)]);
+                // 90 = VoiceAssistantRequest
+                socket.write(Buffer.concat([Buffer.from([0, ...varint(payload.length), 90]), payload]));
+                return;
+            }
             send(m);
         };
         /** The announcement playing now ends: at its end, or cut off by the stop word, a tap or another clip. */
@@ -930,7 +947,9 @@ function fakeDevice({
                 reply.setFriendlyName('Fake Speaker');
                 reply.setModel('fake');
                 send(reply);
-            } else if (name === 'SubscribeVoiceAssistantRequest' && autoWake) {
+            } else if (name === 'SubscribeVoiceAssistantRequest' && !autoWake) {
+                state.subscribeFlags = message.getFlags();
+            } else if (name === 'SubscribeVoiceAssistantRequest') {
                 setTimeout(() => {
                     const wake = new pb.VoiceAssistantRequest();
                     wake.setStart(true);
@@ -2276,7 +2295,7 @@ const USE_WAKE_WORD = 2;
  * `speechMs` what follows in the same breath. The speech recognition answers from `transcripts` in turn (an Error
  * throws).
  */
-async function checkedSatellite(t, transcripts, deviceOpts = {}) {
+async function checkedSatellite(t, transcripts, deviceOpts = {}, satelliteOpts = {}) {
     const device = fakeDevice({ autoWake: false, ...deviceOpts });
     const port = await device.listen();
     const media = new MediaServer({ port: 0, log: silentLog });
@@ -2306,6 +2325,7 @@ async function checkedSatellite(t, transcripts, deviceOpts = {}) {
         media,
         silenceMs: 300,
         log: silentLog,
+        ...satelliteOpts,
     });
     t.after(async () => {
         await satellites.stop();
@@ -2383,6 +2403,53 @@ test('without the flag nothing is checked', async t => {
     assert.equal(sttAudioMs.length, 1);
     assert.equal(asked[0].ctx.vad.wakeCheck, undefined);
     assert.deepEqual(eventTypes(device).slice(0, 2), [1, 10], 'RUN_START, WAKE_WORD_END at once');
+});
+
+// ── recordings of the wake word ─────────────────────────────────────────────
+
+test('the audio from before the wake word is recorded, and does not become part of the request', async t => {
+    const wakes = [];
+    const { device, asked, sttAudioMs } = await checkedSatellite(t, ['licht an'], {}, {
+        onWakeRecorded: wake => wakes.push(wake),
+    });
+    assert.equal(device.subscribeFlags, 1 | 8, 'the device is asked for it');
+    device.startPipeline('Alexa', true, 0, 1500);
+    await waitFor(() => asked.length === 1, 'the request');
+
+    assert.deepEqual(eventTypes(device).slice(0, 2), [1, 10], 'RUN_START, WAKE_WORD_END at once: nothing is checked');
+    assert.equal(asked[0].question, 'licht an');
+    assert.equal(wakes.length, 1);
+    assert.equal(wakes[0].wakeWord, 'Alexa');
+    assert.equal(wakes[0].outcome, 'request');
+    assert.equal(wakes[0].request, 'licht an');
+    assert.equal(wakes[0].detectedMs, 1500);
+    assert.ok(Math.abs(wakes[0].probability - 0.97) < 0.001);
+    assert.equal(wakes[0].pcm.length / 32, 2000, '1.5 s before the detection, 0.5 s after it');
+    assert.ok(sttAudioMs[0] < 2000, `the request without the wake word, got ${sttAudioMs[0]} ms`);
+});
+
+test('a wake word nobody said anything after is recorded, too', async t => {
+    const wakes = [];
+    const { device, asked, discarded } = await checkedSatellite(t, [], { speechMs: 0 }, {
+        onWakeRecorded: wake => wakes.push(wake),
+    });
+    device.startPipeline('Alexa', true, 0, 1500);
+    await waitFor(() => wakes.length === 1, 'the recording');
+    assert.equal(wakes[0].outcome, 'no-speech');
+    assert.equal(asked.length, 0);
+    assert.ok(discarded[0].pcm.length / 32 < 5600, 'the dropped recording is the same as without it');
+
+    device.startPipeline('Alexa', true, 0, 1500);
+    await waitFor(() => device.responses === 2, 'the second run');
+    await sleep(150);
+    device.sendStop();
+    await waitFor(() => wakes.length === 2, 'the stopped one');
+    assert.equal(wakes[1].outcome, 'stopped');
+});
+
+test('devices are not asked for the audio of the wake word when it is not kept', async t => {
+    const { device } = await checkedSatellite(t, []);
+    assert.equal(device.subscribeFlags, 1);
 });
 
 // ── device settings (entities) ──────────────────────────────────────────────

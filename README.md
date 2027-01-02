@@ -252,6 +252,7 @@ train it twice.
 * (@Garfonso) "Cancel the 10 minute timer" cancels only that one, and with several timers running "cancel the timer" asks which one
 * (@Garfonso) "Stop" also arrives when an ESPHome satellite ends the recording by itself at its own stop word, or when it follows the wake word without a pause
 * (@Garfonso) The request journal shows a ring that was stopped on the device, and requests the speech recognition returned no text for
+* (@Garfonso) The recording of the wake word itself can be kept, to find false wakes and to train a better model ("Wake word recordings to keep"; for devices with `linux-voice-assistant-cpp`)
 
 ### 1.24.0 (2026-12-27)
 * (@GermanBluefox) The passwords and encryption keys of the ESPHome satellites are stored encrypted (needs js-controller 7.0.7)

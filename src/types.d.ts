@@ -232,6 +232,11 @@ export interface AdapterConfig {
      */
     esphomeSaveCaptures: boolean;
     /**
+     * How many recordings of the wake word itself to keep (`<instance>/wake-recordings/`), 0 = none. Devices that can
+     * send the audio from before the detection are asked for it, and then play no chirp.
+     */
+    esphomeKeepWakeWords: number;
+    /**
      * An ESPHome satellite that stays offline is looked up by its MAC (mDNS); answers it under another address, its
      * row gets that address and the instance restarts. Default on.
      */

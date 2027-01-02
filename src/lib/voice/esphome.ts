@@ -40,6 +40,7 @@ import {
     pb,
     encode,
     decode,
+    wakeWordAudioOf,
     type PbMessage,
     type AuthenticationResponse,
     type DeviceInfoResponse,
@@ -49,13 +50,20 @@ import {
     type VoiceAssistantConfigurationResponse,
     type VoiceAssistantEventData,
     type VoiceAssistantRequestMsg,
+    type WakeWordAudio,
 } from './esphomeProto';
 import { NoiseClient, parseNoiseKey } from './esphomeNoise';
 import { EntityRegistry, isEntityStateMessage, isListEntityMessage, type EsphomeEntity } from './esphomeEntities';
 import { SpeechDetector, type CaptureEnd, type Bytes, type VadReport } from './vad';
 import { prepareForStt } from './speechAudio';
 import { chooseReplyFormat, encodeReply, type ExternalEncoder, type ReplyFormat } from './replyFormat';
-import { levelProfile, type DiscardedCapture, type DiscardReason } from './captures';
+import {
+    levelProfile,
+    type DiscardedCapture,
+    type DiscardReason,
+    type WakeOutcome,
+    type WakeRecording,
+} from './captures';
 import type { SttEngine } from './stt';
 import type { SpokenInfo, TtsEngine } from './tts';
 import type { SatelliteState } from './protocol';
@@ -83,6 +91,15 @@ const EVENT = {
 
 /** `SubscribeVoiceAssistantRequest.flags`: audio over the API socket instead of a UDP side channel. */
 const SUBSCRIBE_API_AUDIO = 1;
+/**
+ * The same: the device sends the audio from before its wake word, too, and waits for WAKE_WORD_END before it shows that
+ * it listens (linux-voice-assistant-cpp, Home Assistant 2026.12). It plays no chirp then. Others ignore the flag.
+ */
+const SUBSCRIBE_WAKE_WORD_AUDIO = 8;
+/** What a recording for the speech recognition keeps from before the wake word was detected, like without the flag. */
+const WAKE_PRE_ROLL_MS = 400;
+/** What a recording of the wake word keeps from after its detection: the model fires before the word is over. */
+const WAKE_POST_ROLL_MS = 500;
 /** `VoiceAssistantRequest.flags` (`VoiceAssistantRequestFlag`): the server is to detect — here: check — the wake word. */
 const REQUEST_USE_WAKE_WORD = 2;
 /**
@@ -556,6 +573,11 @@ export interface EsphomeSatellitesOptions {
      */
     onDiscarded?: (capture: DiscardedCapture) => void;
     /**
+     * The audio of every wake word, from about 1.5 s before its detection, for devices that can send it. Absent → the
+     * devices are not asked for it.
+     */
+    onWakeRecorded?: (wake: WakeRecording) => void;
+    /**
      * The dialog mode of a satellite changed — also by itself: the device was stopped, went offline, nothing was said
      * for {@link DIALOG_IDLE_MS}, or its pipeline failed.
      */
@@ -850,6 +872,15 @@ interface Capture {
     leadInText?: string;
     /** What the check heard, for the trace and the diagnosis recording. */
     wakeCheckReport?: VadReport['wakeCheck'];
+    /** The wake word itself, when the device sends the audio from before it ({@link SUBSCRIBE_WAKE_WORD_AUDIO}). */
+    wake?: {
+        phrase: string;
+        /** Audio before the detection, in bytes. */
+        before: number;
+        received: number;
+        chunks: Buffer[];
+        probability: number;
+    };
 }
 
 /** One satellite: socket lifecycle, handshake, and the voice pipeline. */
@@ -1199,7 +1230,7 @@ class EsphomeConnection {
                 continue; // unknown id — already skipped by its declared length
             }
             try {
-                this.onMessage(frame.name, frame.message);
+                this.onMessage(frame.name, frame.message, frame.payload);
             } catch (e) {
                 this.opts.log.warn(
                     `ESPHome ${this.deviceName}: ${frame.name} handler failed — ${(e as Error).message}`,
@@ -1232,7 +1263,7 @@ class EsphomeConnection {
 
         const subscribe = new pb.SubscribeVoiceAssistantRequest();
         subscribe.setSubscribe(true);
-        subscribe.setFlags(SUBSCRIBE_API_AUDIO);
+        subscribe.setFlags(SUBSCRIBE_API_AUDIO | (this.opts.onWakeRecorded ? SUBSCRIBE_WAKE_WORD_AUDIO : 0));
         this.send(subscribe);
 
         this.requestWakeWordConfig();
@@ -1248,7 +1279,7 @@ class EsphomeConnection {
         this.pingTimer.unref();
     }
 
-    private onMessage(name: string, message: unknown): void {
+    private onMessage(name: string, message: unknown, payload: Uint8Array): void {
         switch (name) {
             case 'HelloResponse': {
                 const hello = message as HelloResponse;
@@ -1343,7 +1374,7 @@ class EsphomeConnection {
             }
 
             case 'VoiceAssistantRequest':
-                this.onPipelineRequest(message as VoiceAssistantRequestMsg);
+                this.onPipelineRequest(message as VoiceAssistantRequestMsg, wakeWordAudioOf(payload));
                 return;
 
             case 'VoiceAssistantAudio':
@@ -1598,7 +1629,7 @@ class EsphomeConnection {
         return this.conversationLanguage || this.opts.language;
     }
 
-    private onPipelineRequest(request: VoiceAssistantRequestMsg): void {
+    private onPipelineRequest(request: VoiceAssistantRequestMsg, wakeAudio: WakeWordAudio): void {
         if (!request.getStart()) {
             this.onStopRequest();
             return;
@@ -1684,6 +1715,9 @@ class EsphomeConnection {
             dialog,
             wakeCheck: checkWake ? 'pending' : 'none',
             stripWake: false,
+            wake: wakeAudio.bytes
+                ? { phrase, before: wakeAudio.bytes, received: 0, chunks: [], probability: wakeAudio.probability }
+                : undefined,
         };
 
         if (checkWake) {
@@ -1945,7 +1979,7 @@ class EsphomeConnection {
         if (!capture || capture.closed) {
             return;
         }
-        const chunk = Buffer.from(audio.getData_asU8());
+        const chunk = this.takeWakeAudio(capture, Buffer.from(audio.getData_asU8()));
         if (chunk.length && (capture.wakeCheck === 'pending' || capture.wakeCheck === 'running')) {
             // The wake word is not confirmed yet: keep listening, but act on an end only once the check said yes.
             capture.lastAudioAt = Date.now();
@@ -2000,6 +2034,50 @@ class EsphomeConnection {
             this.opts.log.debug(
                 `ESPHome ${this.deviceName}: start of the recording not checked — ${(e as Error).message}`,
             );
+        }
+    }
+
+    /**
+     * Keep the audio of the wake word, and pass on what belongs to the request: the same as a device sends that was not
+     * asked for more, so the wake word does not become part of the request.
+     */
+    private takeWakeAudio(capture: Capture, chunk: Buffer): Buffer {
+        const wake = capture.wake;
+        if (!wake || !chunk.length) {
+            return chunk;
+        }
+        capture.lastAudioAt = Date.now();
+        const bytes = (ms: number): number => ((ms * MIC_SAMPLE_RATE) / 1000) * 2;
+        const at = wake.received;
+        wake.received += chunk.length;
+        const keep = wake.before + bytes(WAKE_POST_ROLL_MS) - at;
+        if (keep > 0) {
+            wake.chunks.push(chunk.subarray(0, keep));
+        }
+        return chunk.subarray(Math.min(chunk.length, Math.max(0, wake.before - bytes(WAKE_PRE_ROLL_MS) - at)));
+    }
+
+    /** Hand the recording of the wake word to {@link EsphomeSatellitesOptions.onWakeRecorded}, once per capture. */
+    private reportWake(capture: Capture, outcome: WakeOutcome, request?: string): void {
+        const wake = capture.wake;
+        capture.wake = undefined;
+        if (!wake?.chunks.length || !this.opts.onWakeRecorded) {
+            return;
+        }
+        try {
+            this.opts.onWakeRecorded({
+                device: this.deviceName,
+                room: this.room,
+                wakeWord: wake.phrase,
+                probability: wake.probability,
+                outcome,
+                request,
+                pcm: Buffer.concat(wake.chunks),
+                sampleRate: MIC_SAMPLE_RATE,
+                detectedMs: Math.round(wake.before / 2 / (MIC_SAMPLE_RATE / 1000)),
+            });
+        } catch (e) {
+            this.opts.log.debug(`ESPHome ${this.deviceName}: keeping the wake word failed — ${(e as Error).message}`);
         }
     }
 
@@ -2130,6 +2208,7 @@ class EsphomeConnection {
 
     /** Hand a recording that never became a request to {@link EsphomeSatellitesOptions.onDiscarded}. */
     private discard(capture: Capture, pcm: Bytes, reason: DiscardReason, vad: VadReport): void {
+        this.reportWake(capture, reason);
         if (!this.opts.onDiscarded || !pcm.length) {
             return;
         }
@@ -2307,6 +2386,7 @@ class EsphomeConnection {
             if (capture.dialog) {
                 this.dialogHeardAt = Date.now();
             }
+            this.reportWake(capture, 'request', text);
             this.event(EVENT.STT_END, { text });
 
             this.event(EVENT.INTENT_START);
@@ -2513,6 +2593,7 @@ class EsphomeConnection {
         capture.closed = true;
         clearTimeout(capture.timer);
         clearInterval(capture.stallCheck);
+        this.reportWake(capture, 'stopped');
     }
 
     // ── announcements ───────────────────────────────────────────────────────────────────────────────

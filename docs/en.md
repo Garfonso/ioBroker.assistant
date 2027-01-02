@@ -740,6 +740,14 @@ Two things work differently here:
   newest 50. They contain audio from the room, so switch it off again afterwards. Without any recording,
   the request details in the Chat tab show the level profile (RMS per 100 ms), where speech started and
   why the recording ended — enough to see whether a request was cut off.
+- **Recordings of the wake word.** With **Wake word recordings to keep** above 0 the adapter stores every wake word as
+  WAV plus JSON under Admin → Files → `assistant.0/wake-recordings`: 1.5 seconds from before the detection and half a
+  second after it, with the score of the model and what came of it (`request` with its text, `no-speech`, `empty-stt`,
+  `silence` or `stopped`). That shows what wakes a satellite by mistake, and it is what the training of a better model
+  needs. Only the newest ones stay; move a file to a folder below (e.g. `wake-recordings/false`) to keep it. It needs a
+  device that can send this audio (`linux-voice-assistant-cpp`, in the firmware of 2026-12 and later); such a device
+  plays no sound after the wake word then, only its light shows that it listens. While the speaker itself plays, there
+  is no recording. The files contain voices from the room: everybody there should know and agree.
 - **The spoken reply is fetched, not pushed.** The device plays a URL, so the adapter runs a small HTTP
   server (**Media server port**, default `8099`) serving each clip for a couple of minutes. It must be
   reachable **from the device**; the address is taken from each device connection automatically and only

@@ -1008,6 +1008,7 @@ class Assistant extends adapter_core_1.Adapter {
                 }
             },
             onDiscarded: cfg.esphomeSaveCaptures ? capture => this.keepCapture(capture) : undefined,
+            onWakeRecorded: Number(cfg.esphomeKeepWakeWords) > 0 ? wake => this.keepWake(wake) : undefined,
             externalWakeWords: () => [...this.customWakeWords.values()].map(w => ({
                 id: w.id,
                 phrase: w.phrase,
@@ -1796,8 +1797,7 @@ class Assistant extends adapter_core_1.Adapter {
     }
     /** Store for `esphomeSaveCaptures`, in the adapter's file storage (Admin → Files → assistant.N/captures). */
     captureStore = null;
-    /** Keep a dropped ESPHome recording for diagnosis (`esphomeSaveCaptures`). Never blocks the voice pipeline. */
-    keepCapture(capture) {
+    captures() {
         this.captureStore ||= new captures_1.CaptureStore({
             write: async (path, data) => {
                 await this.writeFileAsync(this.namespace, path, data);
@@ -1814,11 +1814,21 @@ class Assistant extends adapter_core_1.Adapter {
             remove: async (path) => {
                 await this.delFileAsync(this.namespace, path);
             },
-        });
-        this.captureStore
-            .save(capture)
-            .then(path => this.log.debug(`ESPHome ${capture.device}: recording kept as ${this.namespace}/${path}`))
-            .catch(e => this.log.warn(`Could not keep the recording of ${capture.device}: ${e.message}`));
+        }, undefined, Number(this.config.esphomeKeepWakeWords) || 0);
+        return this.captureStore;
+    }
+    /** Keep a dropped ESPHome recording for diagnosis (`esphomeSaveCaptures`). Never blocks the voice pipeline. */
+    keepCapture(capture) {
+        this.keepRecording(capture.device, this.captures().save(capture));
+    }
+    /** Keep the recording of a wake word (`esphomeKeepWakeWords`). */
+    keepWake(wake) {
+        this.keepRecording(wake.device, this.captures().saveWake(wake));
+    }
+    keepRecording(device, saved) {
+        saved
+            .then(path => this.log.debug(`ESPHome ${device}: recording kept as ${this.namespace}/${path}`))
+            .catch(e => this.log.warn(`Could not keep the recording of ${device}: ${e.message}`));
     }
     /** Read the uploaded wake words (`<instance>/wakewords/<id>.json` + `.tflite`) once. */
     loadCustomWakeWords() {

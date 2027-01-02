@@ -255,7 +255,7 @@ import {
 import { pcmFromResponse } from './lib/voice/openrouter';
 import { renamedParakeetInstance } from './lib/voice/parakeet';
 import { MAX_TTS_CHARS, parseTtsMaxChars, spokenLengthHint } from './lib/voice/ttsCache';
-import { CaptureStore, type DiscardedCapture } from './lib/voice/captures';
+import { CaptureStore, type DiscardedCapture, type WakeRecording } from './lib/voice/captures';
 import { downloadFfmpegStatic, ffmpegStaticPath } from './lib/voice/ffmpegStatic';
 import { PiAgentHarness, PI_AGENT_TIMEOUT_SEC, composeInstructions } from './lib/piAgent';
 import { SmartText2Command, type T2cOutcome } from './lib/smartT2c';
@@ -1436,6 +1436,7 @@ class Assistant extends Adapter {
                 }
             },
             onDiscarded: cfg.esphomeSaveCaptures ? capture => this.keepCapture(capture) : undefined,
+            onWakeRecorded: Number(cfg.esphomeKeepWakeWords) > 0 ? wake => this.keepWake(wake) : undefined,
             externalWakeWords: () =>
                 [...this.customWakeWords.values()].map(w => ({
                     id: w.id,
@@ -2314,28 +2315,44 @@ class Assistant extends Adapter {
     /** Store for `esphomeSaveCaptures`, in the adapter's file storage (Admin → Files → assistant.N/captures). */
     private captureStore: CaptureStore | null = null;
 
+    private captures(): CaptureStore {
+        this.captureStore ||= new CaptureStore(
+            {
+                write: async (path, data) => {
+                    await this.writeFileAsync(this.namespace, path, data);
+                },
+                list: async dir => {
+                    try {
+                        const entries = await this.readDirAsync(this.namespace, dir);
+                        return entries.filter(e => !e.isDir).map(e => e.file);
+                    } catch {
+                        return []; // nothing kept yet
+                    }
+                },
+                remove: async path => {
+                    await this.delFileAsync(this.namespace, path);
+                },
+            },
+            undefined,
+            Number(this.config.esphomeKeepWakeWords) || 0,
+        );
+        return this.captureStore;
+    }
+
     /** Keep a dropped ESPHome recording for diagnosis (`esphomeSaveCaptures`). Never blocks the voice pipeline. */
     private keepCapture(capture: DiscardedCapture): void {
-        this.captureStore ||= new CaptureStore({
-            write: async (path, data) => {
-                await this.writeFileAsync(this.namespace, path, data);
-            },
-            list: async dir => {
-                try {
-                    const entries = await this.readDirAsync(this.namespace, dir);
-                    return entries.filter(e => !e.isDir).map(e => e.file);
-                } catch {
-                    return []; // nothing kept yet
-                }
-            },
-            remove: async path => {
-                await this.delFileAsync(this.namespace, path);
-            },
-        });
-        this.captureStore
-            .save(capture)
-            .then(path => this.log.debug(`ESPHome ${capture.device}: recording kept as ${this.namespace}/${path}`))
-            .catch(e => this.log.warn(`Could not keep the recording of ${capture.device}: ${(e as Error).message}`));
+        this.keepRecording(capture.device, this.captures().save(capture));
+    }
+
+    /** Keep the recording of a wake word (`esphomeKeepWakeWords`). */
+    private keepWake(wake: WakeRecording): void {
+        this.keepRecording(wake.device, this.captures().saveWake(wake));
+    }
+
+    private keepRecording(device: string, saved: Promise<string>): void {
+        saved
+            .then(path => this.log.debug(`ESPHome ${device}: recording kept as ${this.namespace}/${path}`))
+            .catch(e => this.log.warn(`Could not keep the recording of ${device}: ${(e as Error).message}`));
     }
 
     /** Read the uploaded wake words (`<instance>/wakewords/<id>.json` + `.tflite`) once. */
