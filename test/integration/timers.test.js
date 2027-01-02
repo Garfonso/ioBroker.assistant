@@ -198,6 +198,7 @@ test('formatDuration de/en/ru', () => {
 test('NLU: a timer gets its name also without "for"', () => {
     for (const [text, durationSec, label] of [
         ['Timer nudeln auf 10 Minuten.', 600, 'nudeln'], // field report 2027-01-01
+        ['Timer-Nudeln drei Minuten.', 180, 'Nudeln'], // the same, as recognised on 2027-01-02
         ['Timer für Suppe 5 Minuten.', 300, 'Suppe'],
         ['Stell einen Nudeltimer auf zehn Minuten', 600, 'Nudel'],
         ['Nudel-Timer 8 Minuten', 480, 'Nudel'],
