@@ -19,6 +19,8 @@ export type DiscardReason =
     | 'silence'
     /** speech by level, but the recognition returned no text */
     | 'empty-stt'
+    /** the device ended it, and no stop word was recognised in it: a tap, or its own stop word misheard */
+    | 'device-stop'
     /** the device asked to check its wake word, and the recognition did not hear it (the TV, a conversation) */
     | 'wake-rejected';
 

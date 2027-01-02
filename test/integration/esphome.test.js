@@ -3081,3 +3081,42 @@ test('a stop word right after the wake word, within the time of the chirp, is a 
     await sleep(100);
     assert.equal(heard.length, 1, 'anything else is not taken from there');
 });
+
+test('the device ends the recording at a stop word right after the wake word', async t => {
+    // the same recording as above, but the device heard its stop word and closed the microphone
+    const recorded = [36, 973, 706, 22, 664, 1165, 1113, 244, 0, 0, 1, 10, 13, 19, 22, 26, 26, 28, 25, 27, 25, 26];
+    const heard = [];
+    const discarded = [];
+    const notUnderstood = [];
+    let words = 'Ah, stopp.';
+    const { device } = await connectedSatellite(
+        t,
+        { autoWake: false, levels: recorded },
+        {
+            stt: { transcribe: async () => words },
+            answer: async text => {
+                heard.push(text);
+                return '';
+            },
+            onDiscarded: capture => discarded.push(capture),
+            onNotUnderstood: (name, origin) => notUnderstood.push(origin),
+        },
+    );
+    const quick = async () => {
+        const before = device.responses;
+        device.startPipeline('okay_nabu', true);
+        await waitFor(() => device.responses > before && device.position() >= 950, 'the word');
+        device.sendStop();
+    };
+    await quick();
+    await waitFor(() => heard.length === 1, 'the stop word');
+    assert.deepEqual(heard, ['Ah, stopp.']);
+    assert.equal(discarded.length, 0);
+
+    words = 'Ah.';
+    await quick();
+    await waitFor(() => notUnderstood.length === 1, 'the note');
+    assert.equal(heard.length, 1, 'anything else is no request');
+    assert.equal(notUnderstood[0].byDevice, true);
+    assert.equal(discarded[0].reason, 'device-stop', 'kept for diagnosis');
+});
