@@ -972,6 +972,7 @@ class Assistant extends adapter_core_1.Adapter {
                 button: origin.button,
             }),
             onSpoken: (device, info) => this.reportSpoken(device, info),
+            onNotUnderstood: (device, origin) => this.journalNote(device, { transport: 'esphome', ...origin }, { en: '(not understood)', de: '(nicht verstanden)', ru: '(не расслышала)' }, 'none', 'no text from the speech recognition'),
             getHints: language => this.buildSttHints(language),
             wakeWordLanguage: wakeLanguages.size
                 ? (phrase, config) => (0, wakeWordLanguage_1.wakeWordLanguage)(wakeLanguages, phrase, config?.available)
@@ -2934,8 +2935,17 @@ class Assistant extends adapter_core_1.Adapter {
         });
         if (stopped) {
             this.log.info(`Ring stopped on the satellite ${device} (stop word or tap).`);
+            this.journalNote(device, { transport: 'esphome' }, { en: '(stopped on the device)', de: '(am Gerät gestoppt)', ru: '(остановлено на устройстве)' }, 'stop', message || sound);
             this.rings.filter(s => s.devices.includes(device)).forEach(s => this.endRing(s));
         }
+    }
+    /** Put something into the journal that was no request but explains what a satellite did. */
+    journalNote(source, origin, what, tier, detail) {
+        const lang = this.answerLanguage();
+        void this.journal?.run(lang === 'de' ? what.de : lang === 'ru' ? what.ru : what.en, source, origin, () => {
+            this.journal?.note({ tier, detail });
+            return Promise.resolve('');
+        });
     }
     /** The ring on all satellites that are not ESPHome devices. */
     async ringElsewhere(session, sound, message, endAt) {

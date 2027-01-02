@@ -11,6 +11,7 @@ exports.titleCore = titleCore;
 exports.namedLike = namedLike;
 exports.artistLike = artistLike;
 exports.stationLike = stationLike;
+exports.spelledStation = spelledStation;
 exports.directSpotifyUri = directSpotifyUri;
 exports.musicRequestOf = musicRequestOf;
 exports.findMusic = findMusic;
@@ -625,6 +626,21 @@ function stationLike(said, name) {
     const numbers = (text) => (text.match(/\d+/g) || []).join(' ');
     return [said, withDigits(said)].some(wanted => [name, titleCore(name)].some(n => numbers(n) === numbers(wanted) && ((0, youtube_1.similarName)(wanted, n) || (0, youtube_1.similarName)(`Radio ${wanted}`, n))));
 }
+/**
+ * A station name of spelled letters and a number, as speech recognition hears it: "wieder R2", "wie DR2" and "wieder
+ * zwei" are all "WDR 2" said aloud. The consonants and the number are left of it: "wdr 2". '' when it cannot be one.
+ *
+ * @param said the station as said
+ */
+function spelledStation(said) {
+    const text = (0, youtube_1.fold)(withDigits(said));
+    const number = /^[^\d]+?(\d{1,3})$/.exec(text)?.[1];
+    const letters = text
+        .replace(/[^a-z]|[aeiou]/g, '')
+        .replace(/(.)\1+/g, '$1')
+        .replace(/^v(?=dr)/, 'w');
+    return number && letters.length >= 2 && letters.length <= 4 ? `${letters} ${number}` : '';
+}
 /** The station meant: the one of exactly this name, else one named like it. */
 function bestStation(said, items) {
     const stations = items.filter(i => i.type === 'radio');
@@ -773,6 +789,15 @@ async function findMusic(req, search, playlists, radio = false) {
                 }
             }
             best ||= bestStation(text, items);
+            const spelled = !best && radio ? spelledStation(text) : '';
+            if (spelled) {
+                // Exactly this name: it is a guess from what the recognition made of it
+                const stations = await search({ query: spelled, type: 'radio', limit: STATION_LIMIT });
+                const exact = stations.find(i => i.type === 'radio' && (0, youtube_1.fold)(i.name) === spelled);
+                if (exact) {
+                    return ordered(stations, exact);
+                }
+            }
             if (!best && radio && withDigits(text) !== text) {
                 // "WDR zwei"
                 const stations = await findMusic({ kind: 'radio', query: text, strict: true }, search);

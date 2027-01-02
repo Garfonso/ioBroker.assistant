@@ -143,6 +143,8 @@ const MIC_SAMPLE_RATE = 16000;
  * nothing but a late gate open.
  */
 const WAKE_CHIRP_MS = 600;
+/** When to look whether a stop word was said during the chirp: some quiet after it, so the word is over. */
+const LEAD_IN_CHECK_MS = 1200;
 /** Default API port of an ESPHome device. */
 exports.DEFAULT_PORT = 6053;
 /** Keepalive interval; two missed replies count as a dead link. */
@@ -1617,12 +1619,36 @@ class EsphomeConnection {
                 void this.finishCapture(end);
                 return;
             }
+            if (!capture.leadInChecked && capture.detector.analysedMs >= LEAD_IN_CHECK_MS) {
+                capture.leadInChecked = true;
+                if (capture.detector.leadInSpeech) {
+                    void this.checkLeadIn(capture);
+                }
+            }
             if (capture.dialog && !capture.detector.hearing && capture.detector.analysedMs >= DIALOG_WINDOW_MS) {
                 this.nextDialogWindow(capture);
             }
         }
         if (audio.getEnd()) {
             void this.finishCapture('stream');
+        }
+    }
+    /**
+     * "Alexa, stop" in one breath: the word lies in the time of the chirp, which the detector does not look at, so the
+     * request ended after 5 s as "nobody spoke" (ThirdReality speaker 2027-01-02, the radio played on). Only a stop
+     * word counts here: the end of the wake word is in this part as well, and the recognition makes words of it.
+     */
+    async checkLeadIn(capture) {
+        const pcm = Buffer.concat(capture.chunks);
+        try {
+            const text = (await this.opts.stt.transcribe(pcm, MIC_SAMPLE_RATE, this.speechLanguage())).trim();
+            if (this.capture === capture && !capture.detector.hearing && (0, nlu_1.isStopCommand)(text)) {
+                capture.leadInText = text;
+                void this.finishCapture('speech-end');
+            }
+        }
+        catch (e) {
+            this.opts.log.debug(`ESPHome ${this.deviceName}: start of the recording not checked — ${e.message}`);
         }
     }
     /**
@@ -1804,7 +1830,7 @@ class EsphomeConnection {
                 ? 0
                 : Math.max(this.questionUntil, Date.now() + CONFIRM_GRACE_MS);
         }
-        if (!pcm.length || !capture.detector.sawSpeech) {
+        if (!pcm.length || (!capture.detector.sawSpeech && !capture.leadInText)) {
             const loudest = Math.round(capture.detector.analysedPeak);
             const gate = Math.round(capture.detector.startLevel);
             if (capture.detector.longestSoundMs > 0) {
@@ -1856,7 +1882,8 @@ class EsphomeConnection {
                 `${(speech.toMs / 1000).toFixed(2)} s${speech.gain > 1 ? `, amplified ×${speech.gain}` : ''}` +
                 `${atOnce ? ' (speech started during the wake chirp, kept from the start)' : ''}`);
             const sttStart = Date.now();
-            const heard = (await this.opts.stt.transcribe(speech.pcm, MIC_SAMPLE_RATE, this.speechLanguage(), hints)).trim();
+            const heard = capture.leadInText ??
+                (await this.opts.stt.transcribe(speech.pcm, MIC_SAMPLE_RATE, this.speechLanguage(), hints)).trim();
             const sttMs = Date.now() - sttStart;
             if (!current()) {
                 return;
@@ -1873,6 +1900,12 @@ class EsphomeConnection {
                 // language than the STT listens in (a German "Ja" to a Russian STT comes back empty).
                 this.opts.log.info(`Voice Q (${this.deviceName}): (empty) — speech recognition returned no text for ${seconds.toFixed(1)} s of audio`);
                 this.discard(capture, pcm, 'empty-stt', vad);
+                this.opts.onNotUnderstood?.(this.deviceName, {
+                    room: this.room,
+                    wakeWord: capture.wakeWord,
+                    sttMs,
+                    audioMs: Math.round(seconds * 1000),
+                });
                 if (capture.answersQuestion) {
                     this.questionUntil = Math.max(this.questionUntil, Date.now() + CONFIRM_GRACE_MS);
                 }

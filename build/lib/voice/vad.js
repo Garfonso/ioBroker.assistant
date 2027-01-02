@@ -53,6 +53,8 @@ function rms(pcm) {
  * cannot pull the floor up to its own level before it has been recognised as speech.
  */
 const NOISE_RISE = 0.02;
+/** Louder than any voice: the device's own chirp, heard by its microphone. */
+const CHIRP_LEVEL = 8000;
 /** A sound this many times the speech threshold is clearly a voice nearby, see `minLoudSpeechMs`. */
 const LOUD_FACTOR = 2;
 class SpeechDetector {
@@ -93,6 +95,10 @@ class SpeechDetector {
     candidatePeak = 0;
     /** Quiet since the last loud frame of the candidate. */
     candidateQuietMs = 0;
+    /** It was quiet in the skipped lead-in: the end of the wake word, with which devices begin, is over. */
+    leadInQuiet = false;
+    /** Sound above {@link startLevel} in the skipped lead-in after that, in ms. */
+    leadInMs = 0;
     /** Sound above {@link endLevel} since the candidate (and then the speech) started, in ms. */
     voicedMs = 0;
     /** The longest sound that crossed {@link startLevel}, in ms — also one too short to count as speech. */
@@ -144,6 +150,16 @@ class SpeechDetector {
     /** Something is being heard right now: speech, or a sound that may become speech. */
     get hearing() {
         return this.speechSeen || this.candidateMs >= 0;
+    }
+    /**
+     * Something was said in the skipped lead-in and was over before the analysis began: a short word right after the
+     * wake word, on a device that keeps its chirp out of the recording. With an audible chirp nobody can tell.
+     */
+    get leadInSpeech() {
+        return (this.skipMs > 0 &&
+            !this.hearing &&
+            this.peak < CHIRP_LEVEL &&
+            this.leadInMs >= (this.minLoudSpeechMs || this.frameMs));
     }
     /** Milliseconds of audio analysed so far (the skipped start included). */
     get analysedMs() {
@@ -203,6 +219,14 @@ class SpeechDetector {
             }
             // The device's own wake chirp: loud, clipped, and not speech. Leaving it out of the
             // analysis is what makes `sawSpeech` mean anything, and keeps the noise floor honest.
+            if (this.skipMs > 0 && this.totalMs < this.warmupMs) {
+                if (level < this.endLevel) {
+                    this.leadInQuiet = true;
+                }
+                else if (this.leadInQuiet && level >= this.startLevel) {
+                    this.leadInMs += this.frameMs;
+                }
+            }
             if (this.elapsedMs <= this.skipMs) {
                 continue;
             }
