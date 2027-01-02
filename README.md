@@ -241,7 +241,8 @@ train it twice.
 * (@Garfonso) A question about a door or window contact is answered with "open" or "closed" instead of "on" or "off"
 * (@Garfonso) A ringing timer or alarm is quiet while an ESPHome satellite listens, so "stop" is heard, and the stop word of the device or a tap ends it
 * (@Garfonso) A short word after the wake word ("stop", "halt") is no longer dropped as a click
-* (@Garfonso) "Stop" also arrives when an ESPHome satellite ends the recording by itself at its own stop word
+* (@Garfonso) "Stop" also arrives when an ESPHome satellite ends the recording by itself at its own stop word, or when it follows the wake word without a pause
+* (@Garfonso) The request journal shows a ring that was stopped on the device, and requests the speech recognition returned no text for
 
 ### 1.24.0 (2026-12-27)
 * (@GermanBluefox) The passwords and encryption keys of the ESPHome satellites are stored encrypted (needs js-controller 7.0.7)

@@ -557,6 +557,8 @@ function fakeDevice({
     maxStreamMs = 10000,
     // how long an announcement plays; 0 = its end is reported as soon as it is downloaded
     announceMs = 0,
+    // the recording as RMS per 100 ms instead of chirp and speech, silence after it
+    levels = null,
 }) {
     const state = {
         events: [],
@@ -1067,7 +1069,9 @@ function fakeDevice({
                     audio.setData(
                         speakFrom >= 0 && elapsed >= speakFrom && elapsed < speakFrom + speakMs
                             ? micFrame(true)
-                            : elapsed < chirpMs
+                            : levels
+                              ? frameAt(levels[Math.floor(elapsed / 100)] ?? 20)
+                              : elapsed < chirpMs
                               ? micFrame(true)
                               : elapsed < chirpMs + pauseMs
                                 ? micFrame(false)
@@ -3019,4 +3023,61 @@ test('the stop word of the device ends the recording: it is a request all the sa
     assert.equal(await satellites.ring(name, clip, 16000), 'stopped');
     assert.equal(heard.length, 1);
     assert.equal(await satellites.ring(name, clip, 16000), 'played', 'the next timer rings');
+});
+
+test('a stop word right after the wake word, within the time of the chirp, is a request', async t => {
+    // ThirdReality speaker 2027-01-02, which takes its chirp out of the recording: RMS per 100 ms of "(Al)exa, stopp"
+    const recorded = [36, 973, 706, 22, 664, 1165, 1113, 244, 0, 0, 1, 10, 13, 19, 22, 26];
+    const detect = levels => {
+        const detector = new SpeechDetector({
+            skipMs: 600,
+            adaptive: true,
+            minSpeechMs: 200,
+            minLoudSpeechMs: 120,
+            startTimeoutMs: 5000,
+        });
+        for (const level of levels) {
+            for (let i = 0; i < 3; i++) {
+                detector.push(frameAt(level));
+            }
+        }
+        return detector;
+    };
+    assert.equal(detect(recorded).leadInSpeech, true);
+    assert.equal(detect([6, 344, 88, 1, 0, 0, 0, 0, 0, 6, 16, 17]).leadInSpeech, false, 'only the end of the wake word');
+    assert.equal(
+        detect([900, 14000, 1300, 780, 610, 370, 330, 180, 20, 20, 20, 20]).leadInSpeech,
+        false,
+        'an audible chirp',
+    );
+
+    const heard = [];
+    let words = 'Ah, stopp.';
+    let transcribed = 0;
+    const { device } = await connectedSatellite(
+        t,
+        { autoWake: false, levels: recorded },
+        {
+            stt: {
+                transcribe: async () => {
+                    transcribed++;
+                    return words;
+                },
+            },
+            answer: async text => {
+                heard.push(text);
+                return '';
+            },
+        },
+    );
+    const quick = () => device.startPipeline('okay_nabu', true);
+    quick();
+    await waitFor(() => heard.length === 1, 'the stop word');
+    assert.deepEqual(heard, ['Ah, stopp.']);
+
+    words = 'Exa.';
+    quick();
+    await waitFor(() => transcribed === 2, 'the second look');
+    await sleep(100);
+    assert.equal(heard.length, 1, 'anything else is not taken from there');
 });

@@ -115,6 +115,8 @@ const MIC_SAMPLE_RATE = 16000;
  * nothing but a late gate open.
  */
 const WAKE_CHIRP_MS = 600;
+/** When to look whether a stop word was said during the chirp: some quiet after it, so the word is over. */
+const LEAD_IN_CHECK_MS = 1200;
 /** Default API port of an ESPHome device. */
 export const DEFAULT_PORT = 6053;
 /** Keepalive interval; two missed replies count as a dead link. */
@@ -498,6 +500,11 @@ export interface EsphomeSatellitesOptions {
     ) => Promise<string>;
     /** The reply was synthesised: how long that took and how long it plays (for the request journal). */
     onSpoken?: (device: string, info: SpokenInfo) => void;
+    /** Somebody spoke, but the speech recognition returned no text (for the request journal). */
+    onNotUnderstood?: (
+        device: string,
+        origin: { room: string; wakeWord: string; sttMs: number; audioMs: number },
+    ) => void;
     /**
      * Language of a wake word ('' = not set, `language` applies). A wake word starts a conversation in its language:
      * speech recognition, the yes/no word of the button and the reply voice use it, and so do the follow-ups of that
@@ -837,6 +844,10 @@ interface Capture {
     pendingEnd?: CaptureEnd;
     /** The recording starts with the wake word (said in one breath with the request): it is cut from the text. */
     stripWake: boolean;
+    /** The start of the recording was looked at for a stop word, see `checkLeadIn`. */
+    leadInChecked?: boolean;
+    /** The stop word found there: it is the request. */
+    leadInText?: string;
     /** What the check heard, for the trace and the diagnosis recording. */
     wakeCheckReport?: VadReport['wakeCheck'];
 }
@@ -1957,12 +1968,38 @@ class EsphomeConnection {
                 void this.finishCapture(end);
                 return;
             }
+            if (!capture.leadInChecked && capture.detector.analysedMs >= LEAD_IN_CHECK_MS) {
+                capture.leadInChecked = true;
+                if (capture.detector.leadInSpeech) {
+                    void this.checkLeadIn(capture);
+                }
+            }
             if (capture.dialog && !capture.detector.hearing && capture.detector.analysedMs >= DIALOG_WINDOW_MS) {
                 this.nextDialogWindow(capture);
             }
         }
         if (audio.getEnd()) {
             void this.finishCapture('stream');
+        }
+    }
+
+    /**
+     * "Alexa, stop" in one breath: the word lies in the time of the chirp, which the detector does not look at, so the
+     * request ended after 5 s as "nobody spoke" (ThirdReality speaker 2027-01-02, the radio played on). Only a stop
+     * word counts here: the end of the wake word is in this part as well, and the recognition makes words of it.
+     */
+    private async checkLeadIn(capture: Capture): Promise<void> {
+        const pcm = Buffer.concat(capture.chunks);
+        try {
+            const text = (await this.opts.stt.transcribe(pcm, MIC_SAMPLE_RATE, this.speechLanguage())).trim();
+            if (this.capture === capture && !capture.detector.hearing && isStopCommand(text)) {
+                capture.leadInText = text;
+                void this.finishCapture('speech-end');
+            }
+        } catch (e) {
+            this.opts.log.debug(
+                `ESPHome ${this.deviceName}: start of the recording not checked — ${(e as Error).message}`,
+            );
         }
     }
 
@@ -2163,7 +2200,7 @@ class EsphomeConnection {
                 : Math.max(this.questionUntil, Date.now() + CONFIRM_GRACE_MS);
         }
 
-        if (!pcm.length || !capture.detector.sawSpeech) {
+        if (!pcm.length || (!capture.detector.sawSpeech && !capture.leadInText)) {
             const loudest = Math.round(capture.detector.analysedPeak);
             const gate = Math.round(capture.detector.startLevel);
             if (capture.detector.longestSoundMs > 0) {
@@ -2227,9 +2264,9 @@ class EsphomeConnection {
                     `${atOnce ? ' (speech started during the wake chirp, kept from the start)' : ''}`,
             );
             const sttStart = Date.now();
-            const heard = (
-                await this.opts.stt.transcribe(speech.pcm, MIC_SAMPLE_RATE, this.speechLanguage(), hints)
-            ).trim();
+            const heard =
+                capture.leadInText ??
+                (await this.opts.stt.transcribe(speech.pcm, MIC_SAMPLE_RATE, this.speechLanguage(), hints)).trim();
             const sttMs = Date.now() - sttStart;
             if (!current()) {
                 return;
@@ -2248,6 +2285,12 @@ class EsphomeConnection {
                     `Voice Q (${this.deviceName}): (empty) — speech recognition returned no text for ${seconds.toFixed(1)} s of audio`,
                 );
                 this.discard(capture, pcm, 'empty-stt', vad);
+                this.opts.onNotUnderstood?.(this.deviceName, {
+                    room: this.room,
+                    wakeWord: capture.wakeWord,
+                    sttMs,
+                    audioMs: Math.round(seconds * 1000),
+                });
                 if (capture.answersQuestion) {
                     this.questionUntil = Math.max(this.questionUntil, Date.now() + CONFIRM_GRACE_MS);
                 }
