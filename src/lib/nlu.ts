@@ -1880,7 +1880,10 @@ export class Nlu {
      * "Nudeltimer", "den Nudeln-Timer abbrechen". Only the words right next to "timer" or the duration count.
      */
     private findTimerName(norm: string, raw: string, room?: string): string {
-        const tokens = norm.split(/\s+/).filter(Boolean);
+        // Speech recognition joins them: "Timer-Nudeln drei Minuten"
+        const apart = (text: string): string => text.replace(/(?<=timers?|таймер)-(?=\p{L})/giu, ' ');
+        raw = apart(raw);
+        const tokens = apart(norm).split(/\s+/).filter(Boolean);
         const at = tokens.findIndex(w => /timers?$|^таймер/u.test(w));
         if (at < 0) {
             return '';
